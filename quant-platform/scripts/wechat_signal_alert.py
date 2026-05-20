@@ -25,34 +25,13 @@ if str(ROOT) not in sys.path:
 from quant_platform.data_sources import normalize_symbol  # noqa: E402
 from quant_platform.realtime import fetch_sina_realtime, scan_realtime_signal_engine  # noqa: E402
 from quant_platform.storage import MarketDatabase, board_label  # noqa: E402
+from quant_platform.strategy import DIVERGENCE_2024_2026_PARAMS  # noqa: E402
 
 
 RUNTIME_DIR = ROOT / "data" / "runtime"
 INITIAL_CAPITAL = 1_000_000.0
 
-DEFAULT_PARAMS: dict[str, Any] = {
-    "max_positions": 2,
-    "hold_days": 5,
-    "stop_loss": -0.02,
-    "strong_close_pct_chg": 5.0,
-    "min_price": 3,
-    "max_price": 500,
-    "min_turnover": 1.9,
-    "max_turnover": 33.2,
-    "day1_min_volume_ratio": 1.03,
-    "day1_max_volume_ratio": 3.2,
-    "range_min_amplitude_30": 0.214,
-    "range_min_return_20": -0.005,
-    "day2_min_pct_chg": -4.0,
-    "day2_max_pct_chg": 8.0,
-    "day2_max_volume_ratio": 1.94,
-    "day2_min_close_position": 0.41,
-    "day2_max_upper_shadow": 0.086,
-    "day2_min_close_vs_day1_close": 0.963,
-    "entry_min_open_gap_pct_chg": 1.3,
-    "entry_max_open_gap_pct_chg": 6.5,
-    "entry_min_high_from_open_pct_chg": 3.3,
-}
+DEFAULT_PARAMS: dict[str, Any] = dict(DIVERGENCE_2024_2026_PARAMS)
 
 HARD_EXIT_ALERTS = {"stop_open", "stop", "limit_failed", "expiry"}
 
@@ -145,7 +124,11 @@ def scan_signal_data(args: argparse.Namespace) -> dict[str, Any]:
     db = MarketDatabase()
     symbols = None
     if args.use_candidate_pool:
-        pool = load_candidate_pool_for_date(Path(args.candidate_dir), datetime.now().date().isoformat(), db)
+        now = datetime.now()
+        if is_realtime_trading_window(now):
+            pool = load_candidate_pool_for_date(Path(args.candidate_dir), now.date().isoformat(), db)
+        else:
+            pool = load_latest_candidate_pool(Path(args.candidate_dir), db)
         if pool:
             symbols = [normalize_symbol(str(item.get("symbol") or "")) for item in pool.get("candidates", [])]
             symbols = [symbol for symbol in symbols if symbol]
@@ -193,6 +176,30 @@ def load_candidate_pool_for_date(candidate_dir: Path, target_date: str, db: Mark
         if payload.get("candidates") and candidate_pool_daily_complete(db, payload):
             return payload
     return None
+
+
+def load_latest_candidate_pool(candidate_dir: Path, db: MarketDatabase) -> dict[str, Any] | None:
+    path = candidate_dir / "latest_tomorrow_candidates.json"
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not payload.get("candidates"):
+        return None
+    if not candidate_pool_daily_complete(db, payload):
+        return None
+    return payload
+
+
+def is_realtime_trading_window(now: datetime) -> bool:
+    if now.weekday() >= 5:
+        return False
+    current = now.time()
+    return current >= datetime.strptime("09:25", "%H:%M").time() and current <= datetime.strptime("15:00", "%H:%M").time()
 
 
 def candidate_pool_daily_complete(db: MarketDatabase, payload: dict[str, Any]) -> bool:
@@ -370,6 +377,8 @@ def auto_track_positions(position_file: Path, rows: list[dict[str, Any]], entry_
                 "amount": round(amount, 2),
                 "entry_amount": round(amount, 2),
                 "hold_days": int(DEFAULT_PARAMS.get("hold_days", 5)),
+                "partial_taken": False,
+                "partial2_taken": False,
                 "active": True,
                 "source": "auto_breakout",
                 "trigger_time": item.get("trigger_time") or "",
@@ -467,6 +476,32 @@ def strategy_exit_alerts(
     if not is_entry_day and price <= stop_price * (1 + buffer_ratio):
         return [("stop_near", f"接近止损：现价 {num(price)}，止损价 {num(stop_price)}")]
 
+    partial_levels = [
+        (
+            "partial_take_profit",
+            "partial_taken",
+            float(DEFAULT_PARAMS.get("partial_take_profit_trigger") or 0.0),
+            float(DEFAULT_PARAMS.get("partial_take_profit_ratio") or 0.0),
+        ),
+        (
+            "partial_take_profit2",
+            "partial2_taken",
+            float(DEFAULT_PARAMS.get("partial_take_profit2_trigger") or 0.0),
+            float(DEFAULT_PARAMS.get("partial_take_profit2_ratio") or 0.0),
+        ),
+    ]
+    for alert_type, flag, partial_trigger, partial_ratio in partial_levels:
+        partial_price = entry_price * (1 + partial_trigger)
+        if (
+            not is_entry_day
+            and not position.get(flag)
+            and partial_trigger > 0
+            and partial_ratio > 0
+            and high > 0
+            and high >= partial_price
+        ):
+            return [(alert_type, f"{alert_type}: high {num(high)} >= trigger {num(partial_price)}")]
+
     hit_limit = is_limit_up_intraday(symbol, high, pre_close)
     close_limit = is_limit_up_intraday(symbol, price, pre_close) and high > 0 and price >= high * 0.995
     if close_limit:
@@ -487,7 +522,7 @@ def close_position_for_strategy_exit(
     alert_type: str,
     now: datetime,
 ) -> bool:
-    if alert_type not in HARD_EXIT_ALERTS:
+    if alert_type not in HARD_EXIT_ALERTS and alert_type not in {"partial_take_profit", "partial_take_profit2"}:
         return False
     symbol = normalize_symbol(str(position.get("symbol") or ""))
     entry_price = to_float(position.get("entry_price"))
@@ -497,7 +532,12 @@ def close_position_for_strategy_exit(
         quantity = entry_amount / entry_price
     if entry_amount <= 0 and quantity > 0 and entry_price > 0:
         entry_amount = quantity * entry_price
-    if alert_type == "stop_open":
+    if alert_type in {"partial_take_profit", "partial_take_profit2"}:
+        suffix = "2" if alert_type == "partial_take_profit2" else ""
+        partial_trigger = float(DEFAULT_PARAMS.get(f"partial_take_profit{suffix}_trigger") or 0.0)
+        partial_ratio = max(0.0, min(0.95, float(DEFAULT_PARAMS.get(f"partial_take_profit{suffix}_ratio") or 0.0)))
+        exit_price = entry_price * (1 + partial_trigger)
+    elif alert_type == "stop_open":
         exit_price = to_float(quote.get("open"))
     elif alert_type == "stop":
         exit_price = entry_price * (1 + float(DEFAULT_PARAMS["stop_loss"]))
@@ -509,6 +549,38 @@ def close_position_for_strategy_exit(
     positions = payload.get("positions", [])
     if not any(item is position or normalize_symbol(str(item.get("symbol") or "")) == symbol for item in positions):
         return False
+
+    if alert_type in {"partial_take_profit", "partial_take_profit2"}:
+        flag = "partial2_taken" if alert_type == "partial_take_profit2" else "partial_taken"
+        lot_size = int(position.get("lot_size") or board_lot_size(symbol))
+        sell_quantity = int(quantity * partial_ratio / lot_size) * lot_size
+        if sell_quantity >= quantity:
+            sell_quantity = int((quantity - lot_size) / lot_size) * lot_size
+        if sell_quantity <= 0:
+            return False
+        basis_ratio = sell_quantity / quantity if quantity > 0 else 0.0
+        cost_basis = entry_amount * basis_ratio
+        exit_amount = sell_quantity * exit_price
+        realized_pnl = exit_amount - cost_basis
+        closed_item = {
+            **position,
+            "quantity": sell_quantity,
+            "entry_amount": cost_basis,
+            "active": False,
+            "exit_date": now.date().isoformat(),
+            "exit_price": round(exit_price, 4),
+            "exit_amount": exit_amount,
+            "realized_pnl": realized_pnl,
+            "realized_return": realized_pnl / cost_basis if cost_basis > 0 else 0,
+            "close_reason": alert_type,
+            "closed_at": now.isoformat(timespec="seconds"),
+        }
+        position["quantity"] = quantity - sell_quantity
+        position["entry_amount"] = round(entry_amount - cost_basis, 2)
+        position["amount"] = round(entry_amount - cost_basis, 2)
+        position[flag] = True
+        payload.setdefault("closed_positions", []).append(closed_item)
+        return True
 
     exit_amount = quantity * exit_price if quantity > 0 else entry_amount * exit_price / entry_price
     realized_pnl = exit_amount - entry_amount

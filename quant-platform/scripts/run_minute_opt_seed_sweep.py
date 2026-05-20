@@ -17,6 +17,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 from optimize_divergence2_minute import (  # noqa: E402
+    DEFAULT_MINUTE_CACHE_MAX_SYMBOL_DAYS,
     DEFAULT_MINUTE_PARQUET_ROOT,
     init_worker,
     load_years_data,
@@ -67,6 +68,12 @@ def main() -> None:
     parser.add_argument("--stamp-tax-rate", type=float, default=0.001)
     parser.add_argument("--minute-parquet-root", default=str(DEFAULT_MINUTE_PARQUET_ROOT))
     parser.add_argument("--minute-db-template", default="")
+    parser.add_argument(
+        "--minute-cache-max-symbol-days",
+        type=int,
+        default=DEFAULT_MINUTE_CACHE_MAX_SYMBOL_DAYS,
+        help="Per worker parquet minute cache size in symbol-days. Use 0 to disable.",
+    )
     parser.add_argument("--base-params-json", default="")
     parser.add_argument("--local-search", action="store_true")
     args = parser.parse_args()
@@ -98,6 +105,7 @@ def main() -> None:
         "top_n": args.top_n,
         "minute_parquet_root": args.minute_parquet_root,
         "minute_db_template": args.minute_db_template,
+        "minute_cache_max_symbol_days": args.minute_cache_max_symbol_days,
         "base_params_json": args.base_params_json,
         "local_search": args.local_search,
         "base_params": base_params,

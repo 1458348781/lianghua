@@ -17,53 +17,83 @@ const $ = (id) => document.getElementById(id);
 
 const DIVERGENCE_PRESETS = {
   stable: {
-    label: "稳健版：最差年份更强",
+    label: "24-26 target: 1345.95%",
     params: {
-      max_positions: 2,
-      hold_days: 2,
-      stop_loss: -0.025,
+      max_positions: 1,
+      hold_days: 10,
+      stop_loss: -0.02,
       min_price: 3,
       max_price: 500,
-      min_turnover: 3,
-      max_turnover: 24.4,
-      day1_min_volume_ratio: 0.85,
-      day1_max_volume_ratio: 5.59,
-      range_min_amplitude_30: 0.108,
-      range_min_return_20: 0.039,
-      day2_min_pct_chg: -1.6,
-      day2_max_pct_chg: 8.4,
-      day2_max_volume_ratio: 2.15,
-      day2_min_close_position: 0.51,
-      day2_max_upper_shadow: 0.075,
-      day2_min_close_vs_day1_close: 0.954,
-      entry_min_open_gap_pct_chg: 1.2,
-      entry_max_open_gap_pct_chg: 6.3,
-      entry_min_high_from_open_pct_chg: 2.7,
+      min_turnover: 5.7,
+      max_turnover: 41.7,
+      day1_min_volume_ratio: 0.54,
+      day1_max_volume_ratio: 3.0,
+      range_min_amplitude_30: 0.194,
+      range_min_return_20: 0.106,
+      day2_min_pct_chg: -2.1,
+      day2_max_pct_chg: 9.1,
+      day2_max_volume_ratio: 1.69,
+      day2_min_close_position: 0.66,
+      day2_max_upper_shadow: 0.078,
+      day2_min_close_vs_day1_close: 0.998,
+      entry_min_open_gap_pct_chg: 1.55,
+      entry_max_open_gap_pct_chg: 4.1,
+      entry_min_high_from_open_pct_chg: 2.4,
+      profit_protect_trigger: 0.08,
+      profit_protect_floor: 0.02,
+      trailing_stop_trigger: 0.0,
+      trailing_stop_drawdown: 0.0,
+      partial_take_profit_trigger: 0.12,
+      partial_take_profit_ratio: 0.25,
+      partial_take_profit2_trigger: 0.20,
+      partial_take_profit2_ratio: 0.45,
+      entry_day_stop_loss: 0.0,
+      entry_confirm_bars: 0,
+      entry_confirm_pullback: 0.0,
+      account_stop_drawdown: 0.0,
+      account_stop_cooldown_days: 0,
+      large_loss_cooldown_pct: 0.055,
+      large_loss_cooldown_days: 6,
     },
   },
   aggressive: {
-    label: "进攻版：综合评分第一",
+    label: "same live preset",
     params: {
-      max_positions: 2,
-      hold_days: 2,
-      stop_loss: -0.025,
+      max_positions: 1,
+      hold_days: 10,
+      stop_loss: -0.02,
       min_price: 3,
       max_price: 500,
-      min_turnover: 3,
-      max_turnover: 24.4,
-      day1_min_volume_ratio: 0.85,
-      day1_max_volume_ratio: 5.59,
-      range_min_amplitude_30: 0.108,
-      range_min_return_20: 0.039,
-      day2_min_pct_chg: -1.6,
-      day2_max_pct_chg: 8.4,
-      day2_max_volume_ratio: 2.15,
-      day2_min_close_position: 0.51,
-      day2_max_upper_shadow: 0.075,
-      day2_min_close_vs_day1_close: 0.954,
-      entry_min_open_gap_pct_chg: 1.2,
-      entry_max_open_gap_pct_chg: 6.3,
-      entry_min_high_from_open_pct_chg: 2.7,
+      min_turnover: 5.7,
+      max_turnover: 41.7,
+      day1_min_volume_ratio: 0.54,
+      day1_max_volume_ratio: 3.0,
+      range_min_amplitude_30: 0.194,
+      range_min_return_20: 0.106,
+      day2_min_pct_chg: -2.1,
+      day2_max_pct_chg: 9.1,
+      day2_max_volume_ratio: 1.69,
+      day2_min_close_position: 0.66,
+      day2_max_upper_shadow: 0.078,
+      day2_min_close_vs_day1_close: 0.998,
+      entry_min_open_gap_pct_chg: 1.55,
+      entry_max_open_gap_pct_chg: 4.1,
+      entry_min_high_from_open_pct_chg: 2.4,
+      profit_protect_trigger: 0.08,
+      profit_protect_floor: 0.02,
+      trailing_stop_trigger: 0.0,
+      trailing_stop_drawdown: 0.0,
+      partial_take_profit_trigger: 0.12,
+      partial_take_profit_ratio: 0.25,
+      partial_take_profit2_trigger: 0.20,
+      partial_take_profit2_ratio: 0.45,
+      entry_day_stop_loss: 0.0,
+      entry_confirm_bars: 0,
+      entry_confirm_pullback: 0.0,
+      account_stop_drawdown: 0.0,
+      account_stop_cooldown_days: 0,
+      large_loss_cooldown_pct: 0.055,
+      large_loss_cooldown_days: 6,
     },
   },
 };
@@ -106,6 +136,13 @@ function formatPercentNumber(value) {
 function formatProbability(value) {
   if (value === undefined || value === null || value === "") return "";
   return `${Math.round(Number(value || 0) * 100)}%`;
+}
+
+function formatPriceRange(minValue, maxValue) {
+  if (!minValue && !maxValue) return "";
+  const left = minValue ? Number(minValue).toFixed(3) : "-";
+  const right = maxValue ? Number(maxValue).toFixed(3) : "-";
+  return `${left} ~ ${right}`;
 }
 
 function formatMoney(value) {
@@ -611,19 +648,21 @@ function renderWatchlist(data) {
             <td>${Number(item.price || 0).toFixed(3)}</td>
             <td class="${Number(item.pct_chg || 0) < 0 ? "loss" : "gain"}">${formatPercentNumber(item.pct_chg)}</td>
             <td>${Number(item.open || 0).toFixed(3)}</td>
+            <td>${item.open_required_text || formatPriceRange(item.open_min_price, item.open_max_price)}</td>
+            <td title="${item.suggested_buy_text || ""}">${item.intraday_break_price ? Number(item.intraday_break_price).toFixed(3) : ""}</td>
             <td class="${Number(item.day2_low_pct_chg || 0) < 0 ? "loss" : "gain"}">${formatPercentNumber(item.day2_low_pct_chg)}</td>
             <td class="${Number(item.day2_high_pct_chg || 0) < 0 ? "loss" : "gain"}">${formatPercentNumber(item.day2_high_pct_chg)}</td>
             <td>${item.day1_date || ""}</td>
             <td class="${Number(item.day1_pct_chg || 0) < 0 ? "loss" : "gain"}">${formatPercentNumber(item.day1_pct_chg)}</td>
             <td>${item.day2_date || ""}</td>
             <td class="${Number(item.day2_pct_chg || 0) < 0 ? "loss" : "gain"}">${formatPercentNumber(item.day2_pct_chg)}</td>
-            <td>${item.buy_price ? Number(item.buy_price).toFixed(3) : ""}</td>
+            <td title="${item.suggested_buy_text || ""}">${item.suggested_buy_price ? Number(item.suggested_buy_price).toFixed(3) : item.buy_price ? Number(item.buy_price).toFixed(3) : ""}</td>
             <td class="${Number(item.trade_worth_probability || 0) >= 0.55 ? "gain" : ""}" title="${item.ml_score_source || ""}">${formatProbability(item.trade_worth_probability)}</td>
             <td title="${(item.reasons || []).join("；")}">${item.action || item.reason || ""}</td>
           </tr>
         `,
       )
-      .join("") || `<tr><td colspan="16">当前没有进入 T/T+1 候选链路的股票。</td></tr>`;
+      .join("") || `<tr><td colspan="18">当前没有进入 T/T+1 候选链路的股票。</td></tr>`;
   document.querySelectorAll(".watch-row").forEach((row) => {
     row.addEventListener("click", () => {
       addStock({ symbol: row.dataset.symbol, name: row.dataset.name || row.dataset.symbol });

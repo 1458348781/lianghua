@@ -16,7 +16,7 @@ from .minute_backtest import DivergenceMinuteBacktestEngine
 from .realtime import fetch_sina_realtime, scan_realtime_divergence, scan_realtime_signal_engine
 from .screener import scan_start_with_buffer, scan_strategy_signals
 from .storage import DataPortal, MarketDatabase, board_label
-from .strategy import create_strategy, strategy_catalog
+from .strategy import DIVERGENCE_2024_2026_PARAMS, create_strategy, strategy_catalog
 
 
 RESULTS: dict[str, dict] = {}
@@ -231,8 +231,16 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def handle_realtime_signal_engine(self, body: dict) -> None:
         symbols = None
+        pool = None
         if body.get("use_candidate_pool", True):
-            pool = load_candidate_pool_for_date(RUNTIME_DIR, datetime.now().date().isoformat(), self.db)
+            now = datetime.now()
+            if is_realtime_trading_window(now):
+                pool = load_candidate_pool_for_date(RUNTIME_DIR, now.date().isoformat(), self.db)
+            else:
+                pool = load_latest_candidate_pool(RUNTIME_DIR, self.db)
+                if pool:
+                    self.write_json(candidate_pool_snapshot_result(pool, body.get("universe", "all")))
+                    return
             if pool:
                 symbols = [
                     normalize_symbol(str(item.get("symbol") or ""))
@@ -284,7 +292,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             "entry_price": entry_price,
             "quantity": quantity,
             "amount": amount,
-            "hold_days": int(body.get("hold_days") or 2),
+            "hold_days": int(body.get("hold_days") or DIVERGENCE_2024_2026_PARAMS["hold_days"]),
             "active": True,
             "source": body.get("source") or "manual",
             "updated_at": now,
@@ -499,7 +507,7 @@ def load_candidate_pool_for_date(candidate_dir, target_date: str, db: MarketData
             continue
         if not isinstance(payload, dict):
             continue
-        if index == 0 and payload.get("target_date") not in ("", None, target_date):
+        if payload.get("target_date") not in ("", None, target_date):
             continue
         setup_date = str(payload.get("setup_date") or "")
         if setup_date and latest_before and setup_date != latest_before:
@@ -524,6 +532,76 @@ def load_latest_candidate_pool(candidate_dir, db: MarketDatabase) -> dict | None
     if not candidate_pool_daily_complete(db, payload):
         return None
     return payload
+
+
+def candidate_pool_snapshot_result(pool: dict, board: str | None = "all") -> dict:
+    candidates = pool.get("candidates") or []
+    items = [
+        {
+            "symbol": str(item.get("symbol") or ""),
+            "name": item.get("name") or "",
+            "quote_date": "",
+            "quote_time": "",
+            "status": "candidate",
+            "status_label": "候选中",
+            "action": "非交易时间显示最新候选池，等待目标交易日开盘确认",
+            "reasons": ["T/T+1 条件已成立", f"目标交易日 {pool.get('target_date') or '-'}"],
+            "price": 0,
+            "pct_chg": 0,
+            "open": 0,
+            "high": 0,
+            "buy_price": item.get("suggested_buy_price", ""),
+            "open_required_text": item.get("open_required_text", ""),
+            "open_min_price": item.get("open_min_price", ""),
+            "open_max_price": item.get("open_max_price", ""),
+            "intraday_break_price": item.get("intraday_break_price", item.get("day2_high", "")),
+            "suggested_buy_price": item.get("suggested_buy_price", ""),
+            "suggested_buy_text": item.get("suggested_buy_text", ""),
+            "day1_date": item.get("day1_date", ""),
+            "day1_pct_chg": item.get("day1_pct_chg", 0),
+            "day2_date": item.get("day2_date", ""),
+            "day2_pct_chg": item.get("day2_pct_chg", 0),
+            "day2_low_pct_chg": item.get("day2_low_pct_chg", 0),
+            "day2_high_pct_chg": item.get("day2_high_pct_chg", 0),
+            "trade_worth_probability": item.get("trade_worth_probability", ""),
+            "ml_score_source": item.get("ml_score_source", ""),
+        }
+        for item in candidates
+        if item.get("symbol")
+    ]
+    limit_message = "非交易时间：显示最新候选股票池，盘中再刷新实时突破状态。"
+    return {
+        "source": "candidate_pool",
+        "mode": "candidate_pool_snapshot",
+        "universe": board or pool.get("board", "all"),
+        "universe_label": f"{board_label(board or pool.get('board', 'all'))} candidate pool",
+        "quote_datetime": "",
+        "candidate_symbols": len(items),
+        "quoted_symbols": 0,
+        "scanned_symbols": len(items),
+        "setup_symbols": len(items),
+        "counts": {"candidate": len(items), "triggered": 0, "tail_ready": 0, "invalid": 0},
+        "items": items,
+        "signals": [],
+        "message": limit_message,
+        "candidate_pool": {
+            "mode": pool.get("mode", ""),
+            "setup_date": pool.get("setup_date", ""),
+            "target_date": pool.get("target_date", ""),
+            "generated_at": pool.get("generated_at", ""),
+            "source_symbols": pool.get("source_symbols", 0),
+            "candidate_count": len(items),
+        },
+        "elapsed_seconds": 0,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def is_realtime_trading_window(now: datetime) -> bool:
+    if now.weekday() >= 5:
+        return False
+    current = now.time()
+    return current >= datetime.strptime("09:25", "%H:%M").time() and current <= datetime.strptime("15:00", "%H:%M").time()
 
 
 def candidate_pool_daily_complete(db: MarketDatabase, payload: dict) -> bool:

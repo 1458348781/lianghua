@@ -25,32 +25,10 @@ from quant_platform.config import DATABASE_PATH  # noqa: E402
 from quant_platform.data_sources import compact_date, normalize_symbol  # noqa: E402
 from quant_platform.screener import scan_start_with_buffer  # noqa: E402
 from quant_platform.storage import DataPortal, MarketDatabase  # noqa: E402
-from quant_platform.strategy import DivergenceStrategy  # noqa: E402
+from quant_platform.strategy import DIVERGENCE_2024_2026_PARAMS, DivergenceStrategy  # noqa: E402
 
 
-DEFAULT_PARAMS: dict[str, Any] = {
-    "max_positions": 2,
-    "hold_days": 5,
-    "stop_loss": -0.02,
-    "strong_close_pct_chg": 5.0,
-    "min_price": 3,
-    "max_price": 500,
-    "min_turnover": 1.9,
-    "max_turnover": 33.2,
-    "day1_min_volume_ratio": 1.03,
-    "day1_max_volume_ratio": 3.2,
-    "range_min_amplitude_30": 0.214,
-    "range_min_return_20": -0.005,
-    "day2_min_pct_chg": -4.0,
-    "day2_max_pct_chg": 8.0,
-    "day2_max_volume_ratio": 1.94,
-    "day2_min_close_position": 0.41,
-    "day2_max_upper_shadow": 0.086,
-    "day2_min_close_vs_day1_close": 0.963,
-    "entry_min_open_gap_pct_chg": 1.3,
-    "entry_max_open_gap_pct_chg": 6.5,
-    "entry_min_high_from_open_pct_chg": 3.3,
-}
+DEFAULT_PARAMS: dict[str, Any] = dict(DIVERGENCE_2024_2026_PARAMS)
 
 
 @dataclass(frozen=True)
@@ -64,7 +42,12 @@ class MinuteTask:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download A-share 1-minute data into the local quant database.")
-    parser.add_argument("--mode", choices=["candidate", "year"], default="candidate", help="candidate first, then year for broad backfill.")
+    parser.add_argument(
+        "--mode",
+        choices=["candidate", "year", "range"],
+        default="candidate",
+        help="candidate first, range for a date span, then year for broad backfill.",
+    )
     parser.add_argument("--start-date", default="2020-01-01")
     parser.add_argument("--end-date", default=datetime.now().date().isoformat())
     parser.add_argument("--year", type=int, help="Year to backfill in --mode year, for example 2025.")
@@ -72,6 +55,12 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--min-rows", type=int, default=30)
     parser.add_argument("--candidate-forward-days", type=int, default=5, help="Download T+2 through the next N calendar days for each candidate.")
+    parser.add_argument(
+        "--skip-existing-min-rows",
+        type=int,
+        default=200,
+        help="In --mode range, skip a symbol/day when local minute rows are at least this number.",
+    )
     parser.add_argument("--limit", type=int, default=0, help="Optional task limit for testing.")
     parser.add_argument("--overwrite", action="store_true", help="Download even if the same symbol/date range was logged before.")
     parser.add_argument("--sleep", type=float, default=0.05, help="Small per-task sleep to avoid hammering the data source.")
@@ -82,11 +71,18 @@ def main() -> None:
     validate_runtime(args.source, args.akshare_fallback)
 
     init_minute_schema(DATABASE_PATH)
-    tasks = build_candidate_tasks(args) if args.mode == "candidate" else build_year_tasks(args)
+    if args.mode == "candidate":
+        tasks = build_candidate_tasks(args)
+    elif args.mode == "year":
+        tasks = build_year_tasks(args)
+    else:
+        tasks = build_range_tasks(args)
     if args.limit > 0:
         tasks = tasks[: args.limit]
     if not args.overwrite:
         tasks = skip_logged_tasks(tasks)
+        if args.mode == "range":
+            tasks = skip_existing_minute_tasks(tasks, int(args.skip_existing_min_rows))
     print(
         f"[minute] mode={args.mode} source={args.source} tasks={len(tasks)} workers={args.workers} python={sys.executable} db={DATABASE_PATH}",
         flush=True,
@@ -217,6 +213,42 @@ def build_year_tasks(args: argparse.Namespace) -> list[MinuteTask]:
     return tasks
 
 
+def build_range_tasks(args: argparse.Namespace) -> list[MinuteTask]:
+    db = MarketDatabase()
+    history_start = scan_start_with_buffer(args.start_date)
+    pool = db.list_backtest_symbols(history_start, args.end_date, args.min_rows, args.board)
+    symbols = [item["symbol"] for item in pool]
+    if not symbols:
+        return []
+    tasks: list[MinuteTask] = []
+    with sqlite3.connect(DATABASE_PATH, timeout=60) as conn:
+        for index in range(0, len(symbols), 500):
+            chunk = symbols[index : index + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                select symbol, trade_date
+                from stock_daily
+                where symbol in ({placeholders})
+                  and trade_date between ? and ?
+                order by trade_date, symbol
+                """,
+                (*chunk, args.start_date, args.end_date),
+            ).fetchall()
+            for symbol, trade_date in rows:
+                key = f"range:{symbol}:{trade_date}:{trade_date}"
+                tasks.append(
+                    MinuteTask(
+                        symbol=symbol,
+                        start_date=trade_date,
+                        end_date=trade_date,
+                        mode="range",
+                        source_key=key,
+                    )
+                )
+    return sorted(tasks, key=lambda item: (item.start_date, item.symbol))
+
+
 def skip_logged_tasks(tasks: list[MinuteTask]) -> list[MinuteTask]:
     if not tasks:
         return tasks
@@ -232,6 +264,33 @@ def skip_logged_tasks(tasks: list[MinuteTask]) -> list[MinuteTask]:
             ).fetchall()
             done.update(row[0] for row in rows)
     return [task for task in tasks if task.source_key not in done]
+
+
+def skip_existing_minute_tasks(tasks: list[MinuteTask], min_rows: int) -> list[MinuteTask]:
+    if not tasks or min_rows <= 0:
+        return tasks
+    task_by_key = {(task.symbol, task.start_date): task for task in tasks if task.start_date == task.end_date}
+    done: set[tuple[str, str]] = set()
+    items = list(task_by_key)
+    with sqlite3.connect(DATABASE_PATH, timeout=60) as conn:
+        for index in range(0, len(items), 400):
+            chunk = items[index : index + 400]
+            conditions = " or ".join("(symbol = ? and trade_date = ?)" for _ in chunk)
+            params: list[str] = []
+            for symbol, trade_date in chunk:
+                params.extend([symbol, trade_date])
+            rows = conn.execute(
+                f"""
+                select symbol, trade_date, count(*) as rows
+                from stock_minute
+                where {conditions}
+                group by symbol, trade_date
+                having rows >= ?
+                """,
+                (*params, min_rows),
+            ).fetchall()
+            done.update((row[0], row[1]) for row in rows)
+    return [task for task in tasks if (task.symbol, task.start_date) not in done]
 
 
 WORKER_DB = ""
@@ -407,9 +466,9 @@ def validate_runtime(source: str, akshare_fallback: bool) -> None:
         raise SystemExit(
             "当前 Python 环境没有安装 AkShare。请用项目虚拟环境运行：\n"
             "  D:\\lianghua\\quant-platform\\.venv\\Scripts\\python.exe "
-            "D:\\lianghua\\quant-platform\\scripts\\download_minute_data.py --mode candidate --start-date 2026-01-01 --end-date 2026-05-10 --board all --workers 10 --source sina\n"
+            "D:\\lianghua\\quant-platform\\scripts\\download_minute_data.py --mode candidate --start-date 2026-05-13 --end-date 2026-05-15 --board all --workers 6 --source sina --overwrite\n"
             "或者直接运行：\n"
-            "  D:\\lianghua\\quant-platform\\scripts\\run_minute_candidate.ps1"
+            "  直接运行上面的 download_minute_data.py 命令"
         ) from exc
 
 

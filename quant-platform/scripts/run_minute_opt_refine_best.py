@@ -17,6 +17,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 from optimize_divergence2_minute import (  # noqa: E402
+    DEFAULT_MINUTE_CACHE_MAX_SYMBOL_DAYS,
     DEFAULT_MINUTE_PARQUET_ROOT,
     init_worker,
     load_years_data,
@@ -54,6 +55,12 @@ def main() -> None:
     parser.add_argument("--top-bases", type=int, default=5, help="How many unique top parameter sets to refine.")
     parser.add_argument("--trials-per-base", type=int, default=1000)
     parser.add_argument("--early-stop", type=int, default=300, help="Stop a base after this many completed combos without a new best score.")
+    parser.add_argument(
+        "--refine-mode",
+        choices=["standard", "tight"],
+        default="tight",
+        help="standard uses wider local search; tight uses smaller perturbations around each base.",
+    )
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--seeds", nargs="*", type=int, default=DEFAULT_SEEDS)
     parser.add_argument("--start-date", default="2023-01-01")
@@ -68,6 +75,21 @@ def main() -> None:
     parser.add_argument("--stamp-tax-rate", type=float, default=0.001)
     parser.add_argument("--minute-parquet-root", default=str(DEFAULT_MINUTE_PARQUET_ROOT))
     parser.add_argument("--minute-db-template", default="")
+    parser.add_argument(
+        "--minute-cache-max-symbol-days",
+        type=int,
+        default=DEFAULT_MINUTE_CACHE_MAX_SYMBOL_DAYS,
+        help="Per worker parquet minute cache size in symbol-days. Use 0 to disable.",
+    )
+    parser.add_argument(
+        "--score-mode",
+        choices=["default", "winrate65", "profit400_win65"],
+        default="default",
+        help=(
+            "default uses the original score; winrate65 ranks by win rate >= 65%; "
+            "profit400_win65 targets cumulative return > 400%, win rate > 65%, and enough trades."
+        ),
+    )
     args = parser.parse_args()
 
     input_root = Path(args.input_root)
@@ -96,6 +118,7 @@ def main() -> None:
                 "top_bases": args.top_bases,
                 "trials_per_base": args.trials_per_base,
                 "early_stop": args.early_stop,
+                "refine_mode": args.refine_mode,
                 "workers": args.workers,
                 "seeds": args.seeds,
                 "start_date": args.start_date,
@@ -105,6 +128,8 @@ def main() -> None:
                 "symbols_by_year": {year: len(item.symbols) for year, item in years_data.items()},
                 "minute_parquet_root": args.minute_parquet_root,
                 "minute_db_template": args.minute_db_template,
+                "minute_cache_max_symbol_days": args.minute_cache_max_symbol_days,
+                "score_mode": args.score_mode,
                 "costs": {
                     "initial_cash": args.initial_cash,
                     "commission_rate": args.commission_rate,
@@ -121,7 +146,7 @@ def main() -> None:
 
     print(
         f"[refine-best] bases={len(base_rows)} trials_per_base={args.trials_per_base} "
-        f"workers={args.workers} early_stop={args.early_stop} output={output_dir}",
+        f"workers={args.workers} early_stop={args.early_stop} refine_mode={args.refine_mode} output={output_dir}",
         flush=True,
     )
     all_rows: list[dict[str, Any]] = []
@@ -220,10 +245,12 @@ def run_base(
         seed,
         base_params=base_row["params"],
         local_search=True,
+        local_mode=str(args.refine_mode),
     )
     worker_args = vars(args).copy()
     worker_args["seed"] = seed
     worker_args["local_search"] = True
+    worker_args["refine_mode"] = str(args.refine_mode)
     summary_path = output_dir / f"minute_refine_base{rank:02d}_seed{seed}_{stamp}.csv"
     top_path = output_dir / f"minute_refine_base{rank:02d}_seed{seed}_top_{stamp}.csv"
     yearly_path = output_dir / f"minute_refine_base{rank:02d}_seed{seed}_yearly_top_{stamp}.csv"
@@ -300,6 +327,7 @@ def run_base(
         "submitted": submitted,
         "early_stopped": early_stopped,
         "stale_completed": stale_completed,
+        "refine_mode": str(args.refine_mode),
         "source_score": base_row["source_score"],
         "source_combo_id": base_row["source_combo_id"],
         "source_path": base_row["source_path"],
@@ -345,6 +373,7 @@ def write_base_report(path: Path, reports: list[dict[str, Any]]) -> None:
         "submitted",
         "early_stopped",
         "stale_completed",
+        "refine_mode",
         "source_score",
         "source_combo_id",
         "source_path",

@@ -8,6 +8,25 @@ if (-not (Test-Path $Python)) {
 
 Write-Host "Using Python: $Python"
 
+$ConfigPath = Join-Path $Root "config\email_alert.json"
+if (Test-Path $ConfigPath) {
+  $Config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+  $env:SMTP_HOST = $Config.smtp_host
+  $env:SMTP_PORT = [string]$Config.smtp_port
+  $env:SMTP_USER = $Config.smtp_user
+  $env:ALERT_EMAIL_TO = $Config.email_to
+  $SecurePassword = ConvertTo-SecureString $Config.smtp_password_secure
+  $Bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword)
+  try {
+    $env:SMTP_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Bstr)
+  } finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Bstr)
+  }
+  Write-Host "After-close email enabled: $($Config.email_to)"
+} else {
+  Write-Host "After-close email config not found, email will be skipped."
+}
+
 & $Python (Join-Path $Root "scripts\realtime_minute_loop.py") `
   --board all `
   --interval 1 `
@@ -22,4 +41,5 @@ Write-Host "Using Python: $Python"
   --after-close-daily-retry-workers 1 `
   --after-close-daily-retries 4 `
   --after-close-skip-min-daily-rows 4800 `
-  --after-close-daily-complete-ratio 0.98
+  --after-close-daily-complete-ratio 0.98 `
+  --after-close-email

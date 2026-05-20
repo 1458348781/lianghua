@@ -126,32 +126,50 @@ class MomentumStrategy(Strategy):
             context.order_target_percent(symbol, weight if symbol in winners else 0)
 
 
+DIVERGENCE_2024_2026_PARAMS: dict[str, Any] = {
+    "max_positions": 1,
+    "hold_days": 10,
+    "stop_loss": -0.02,
+    "min_price": 3,
+    "max_price": 500,
+    "min_turnover": 5.7,
+    "max_turnover": 41.7,
+    "day1_min_volume_ratio": 0.54,
+    "day1_max_volume_ratio": 3.0,
+    "range_min_amplitude_30": 0.194,
+    "range_min_return_20": 0.106,
+    "day2_min_pct_chg": -2.1,
+    "day2_max_pct_chg": 9.1,
+    "day2_max_volume_ratio": 1.69,
+    "day2_min_close_position": 0.66,
+    "day2_max_upper_shadow": 0.078,
+    "day2_min_close_vs_day1_close": 0.998,
+    "entry_min_open_gap_pct_chg": 1.55,
+    "entry_max_open_gap_pct_chg": 4.1,
+    "entry_min_high_from_open_pct_chg": 2.4,
+    "profit_protect_trigger": 0.08,
+    "profit_protect_floor": 0.02,
+    "trailing_stop_trigger": 0.0,
+    "trailing_stop_drawdown": 0.0,
+    "partial_take_profit_trigger": 0.12,
+    "partial_take_profit_ratio": 0.25,
+    "partial_take_profit2_trigger": 0.20,
+    "partial_take_profit2_ratio": 0.45,
+    "entry_day_stop_loss": 0.0,
+    "entry_confirm_bars": 0,
+    "entry_confirm_pullback": 0.0,
+    "account_stop_drawdown": 0.0,
+    "account_stop_cooldown_days": 0,
+    "large_loss_cooldown_pct": 0.055,
+    "large_loss_cooldown_days": 6,
+}
+
+
 class DivergenceStrategy(Strategy):
     name = "divergence_tactic"
     label = "分歧流2"
     description = "分歧流2：T/T+1 可控分歧后，T+2 盘中突破即买。"
-    params = {
-        "max_positions": 2,
-        "hold_days": 5,
-        "stop_loss": -0.02,
-        "min_price": 3,
-        "max_price": 500,
-        "min_turnover": 1.9,
-        "max_turnover": 33.2,
-        "day1_min_volume_ratio": 1.03,
-        "day1_max_volume_ratio": 3.2,
-        "range_min_amplitude_30": 0.214,
-        "range_min_return_20": -0.005,
-        "day2_min_pct_chg": -4.0,
-        "day2_max_pct_chg": 8.0,
-        "day2_max_volume_ratio": 1.94,
-        "day2_min_close_position": 0.41,
-        "day2_max_upper_shadow": 0.086,
-        "day2_min_close_vs_day1_close": 0.963,
-        "entry_min_open_gap_pct_chg": 1.3,
-        "entry_max_open_gap_pct_chg": 6.5,
-        "entry_min_high_from_open_pct_chg": 3.3,
-    }
+    params = dict(DIVERGENCE_2024_2026_PARAMS)
 
     def init(self, context: Context) -> None:
         self.entries: dict[str, dict[str, Any]] = {}
@@ -201,7 +219,7 @@ class DivergenceStrategy(Strategy):
             close = self._safe_float(row["close"])
             stop_price = entry_price * (1 + float(self.params["stop_loss"]))
             if row["trade_date"] != entry["entry_date"] and self._safe_float(row["low"]) <= stop_price:
-                context.order_target_percent(symbol, 0, "stop loss -3%", price=stop_price, execute_now=True)
+                context.order_target_percent(symbol, 0, "stop loss", price=stop_price, execute_now=True)
                 self.entries.pop(symbol, None)
                 continue
             if self._is_limit_up(symbol, row):

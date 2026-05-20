@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import smtplib
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, time as dt_time, timedelta
+from email.header import Header
+from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Any
 
@@ -23,35 +27,13 @@ from download_missing_akshare_sina import fetch_daily as fetch_akshare_sina_dail
 from quant_platform.realtime import fetch_sina_minutes, fetch_sina_realtime  # noqa: E402
 from quant_platform.data_sources import DailyBar, get_source, normalize_symbol  # noqa: E402
 from quant_platform.storage import MarketDatabase  # noqa: E402
-from quant_platform.strategy import DivergenceStrategy  # noqa: E402
+from quant_platform.strategy import DIVERGENCE_2024_2026_PARAMS, DivergenceStrategy  # noqa: E402
 
 
 RUNTIME_DIR = ROOT / "data" / "runtime"
 INITIAL_CAPITAL = 1_000_000.0
 
-DEFAULT_PARAMS: dict[str, Any] = {
-    "max_positions": 2,
-    "hold_days": 5,
-    "stop_loss": -0.02,
-    "strong_close_pct_chg": 5.0,
-    "min_price": 3,
-    "max_price": 500,
-    "min_turnover": 1.9,
-    "max_turnover": 33.2,
-    "day1_min_volume_ratio": 1.03,
-    "day1_max_volume_ratio": 3.2,
-    "range_min_amplitude_30": 0.214,
-    "range_min_return_20": -0.005,
-    "day2_min_pct_chg": -4.0,
-    "day2_max_pct_chg": 8.0,
-    "day2_max_volume_ratio": 1.94,
-    "day2_min_close_position": 0.41,
-    "day2_max_upper_shadow": 0.086,
-    "day2_min_close_vs_day1_close": 0.963,
-    "entry_min_open_gap_pct_chg": 1.3,
-    "entry_max_open_gap_pct_chg": 6.5,
-    "entry_min_high_from_open_pct_chg": 3.3,
-}
+DEFAULT_PARAMS: dict[str, Any] = dict(DIVERGENCE_2024_2026_PARAMS)
 
 
 def main() -> None:
@@ -81,6 +63,12 @@ def main() -> None:
     parser.add_argument("--after-close-daily-retries", type=int, default=3, help="Retry rounds for failed daily downloads.")
     parser.add_argument("--after-close-daily-retry-workers", type=int, default=1, help="Worker count for retry rounds.")
     parser.add_argument("--after-close-daily-retry-sleep", type=float, default=3.0, help="Sleep seconds before each retry round.")
+    parser.add_argument("--after-close-email", action=argparse.BooleanOptionalAction, default=True, help="Email tomorrow candidate pool after it is generated.")
+    parser.add_argument("--email-to", default=os.getenv("ALERT_EMAIL_TO", ""))
+    parser.add_argument("--smtp-host", default=os.getenv("SMTP_HOST", ""))
+    parser.add_argument("--smtp-port", type=int, default=int(os.getenv("SMTP_PORT", "465")))
+    parser.add_argument("--smtp-user", default=os.getenv("SMTP_USER", ""))
+    parser.add_argument("--smtp-password", default=os.getenv("SMTP_PASSWORD", ""))
     parser.add_argument("--exit-after-close", action="store_true", help="Exit after one after-close full-market download.")
     parser.add_argument("--position-file", default=str(ROOT / "config" / "watch_positions.json"))
     parser.add_argument("--initial-capital", type=float, default=INITIAL_CAPITAL, help="Paper capital used for dynamic position sizing.")
@@ -144,6 +132,14 @@ def run_once(args: argparse.Namespace, state: dict[str, Any] | None = None) -> N
             flush=True,
         )
     elif args.fallback_full_scan:
+        latest_setup = latest_daily_date_before(db, target_date)
+        if not latest_setup or next_business_day(latest_setup) != target_date:
+            print(
+                f"[rt-minute] no valid candidate pool and daily history is stale: "
+                f"latest_before={latest_setup or '-'} target={target_date}",
+                flush=True,
+            )
+            return
         symbols = [item["symbol"] for item in db.list_realtime_symbols(args.board, 34)]
     else:
         print("[rt-minute] no valid candidate pool and fallback full scan is disabled", flush=True)
@@ -298,6 +294,8 @@ def auto_track_positions(position_file: Path, rows: list[dict[str, Any]], initia
                 "amount": round(amount, 2),
                 "entry_amount": round(amount, 2),
                 "hold_days": int(row.get("hold_days") or DEFAULT_PARAMS.get("hold_days", 5)),
+                "partial_taken": False,
+                "partial2_taken": False,
                 "active": True,
                 "source": row.get("source") or "realtime_triggered",
                 "trigger_time": row.get("trigger_time") or "",
@@ -568,6 +566,8 @@ def run_after_close_full_market(args: argparse.Namespace) -> str:
         f"setup={pool.get('setup_date')} count={len(pool.get('candidates', []))}",
         flush=True,
     )
+    if args.after_close_email:
+        send_candidate_pool_email(args, pool)
 
     elapsed = time.perf_counter() - started
     print(
@@ -593,6 +593,13 @@ def generate_tomorrow_candidates(args: argparse.Namespace, symbols: list[str], s
         setup_history = (rows + [{"symbol": symbol, "trade_date": "__next__"}])[-35:]
         if not strategy._setup_ok(symbol, t, t1, setup_history):  # type: ignore[attr-defined]
             continue
+        day2_pre_close = float(t1.get("pre_close") or t.get("close") or 0)
+        day2_close = float(t1.get("close") or 0)
+        day2_high = float(t1.get("high") or 0)
+        open_min_price = day2_close * (1 + float(DEFAULT_PARAMS["entry_min_open_gap_pct_chg"]) / 100)
+        open_max_price = day2_close * (1 + float(DEFAULT_PARAMS["entry_max_open_gap_pct_chg"]) / 100)
+        open_min_trigger_price = open_min_price * (1 + float(DEFAULT_PARAMS["entry_min_high_from_open_pct_chg"]) / 100)
+        suggested_buy_price = max(day2_high, open_min_trigger_price)
         candidates.append(
             {
                 "symbol": symbol,
@@ -603,8 +610,20 @@ def generate_tomorrow_candidates(args: argparse.Namespace, symbols: list[str], s
                 "day1_high": round(float(t.get("high") or 0), 4),
                 "day2_date": t1.get("trade_date", ""),
                 "day2_pct_chg": round(strategy._pct_chg(t1), 4),  # type: ignore[attr-defined]
-                "day2_high": round(float(t1.get("high") or 0), 4),
-                "day2_close": round(float(t1.get("close") or 0), 4),
+                "day2_high": round(day2_high, 4),
+                "day2_low_pct_chg": round((float(t1.get("low") or 0) / day2_pre_close - 1) * 100, 4) if day2_pre_close else 0,
+                "day2_high_pct_chg": round((day2_high / day2_pre_close - 1) * 100, 4) if day2_pre_close else 0,
+                "day2_close": round(day2_close, 4),
+                "open_min_price": round(open_min_price, 4),
+                "open_max_price": round(open_max_price, 4),
+                "open_required_text": f"{open_min_price:.3f} ~ {open_max_price:.3f}",
+                "intraday_break_price": round(day2_high, 4),
+                "intraday_open_trigger_ratio": float(DEFAULT_PARAMS["entry_min_high_from_open_pct_chg"]),
+                "suggested_buy_price": round(suggested_buy_price, 4),
+                "suggested_buy_text": (
+                    f"参考 {suggested_buy_price:.3f}；实际=max(T+1高点 {day2_high:.3f}, "
+                    f"当日开盘*{1 + float(DEFAULT_PARAMS['entry_min_high_from_open_pct_chg']) / 100:.3f})"
+                ),
                 "entry_min_open_gap_pct_chg": float(DEFAULT_PARAMS["entry_min_open_gap_pct_chg"]),
                 "entry_max_open_gap_pct_chg": float(DEFAULT_PARAMS["entry_max_open_gap_pct_chg"]),
                 "entry_min_high_from_open_pct_chg": float(DEFAULT_PARAMS["entry_min_high_from_open_pct_chg"]),
@@ -632,6 +651,53 @@ def generate_tomorrow_candidates(args: argparse.Namespace, symbols: list[str], s
     return payload
 
 
+def send_candidate_pool_email(args: argparse.Namespace, pool: dict[str, Any]) -> None:
+    if not args.smtp_host or not args.smtp_user or not args.smtp_password or not args.email_to:
+        print("[rt-minute] candidate email skipped: missing SMTP config", flush=True)
+        return
+    candidates = pool.get("candidates") or []
+    title = f"分歧流2候选池 {pool.get('target_date') or ''}（{len(candidates)}只）"
+    lines = [
+        f"目标交易日：{pool.get('target_date') or '-'}",
+        f"生成日期：{pool.get('setup_date') or '-'}",
+        f"候选数量：{len(candidates)}",
+        "",
+    ]
+    if not candidates:
+        lines.append("当前没有符合 T/T+1 条件的候选股票。")
+    else:
+        for index, item in enumerate(candidates, start=1):
+            lines.extend(
+                [
+                    f"{index}. {item.get('name') or ''} {item.get('symbol') or ''}",
+                    f"   开盘需要在：{item.get('open_required_text') or '-'}",
+                    f"   盘中需突破：T+1高点 {format_price(item.get('intraday_break_price'))}，且最高价 >= 开盘价 * {1 + float(DEFAULT_PARAMS['entry_min_high_from_open_pct_chg']) / 100:.3f}",
+                    f"   建议/参考买入价：{item.get('suggested_buy_text') or '-'}",
+                ]
+            )
+    lines.extend(
+        [
+            "",
+            "规则：T+2开盘高开需落在参数范围内；盘中同时突破T+1高点和开盘涨幅阈值后，才按触发价买入。",
+        ]
+    )
+    message = MIMEText("\n".join(lines), "plain", "utf-8")
+    message["Subject"] = Header(title, "utf-8")
+    message["From"] = args.smtp_user
+    message["To"] = args.email_to
+    with smtplib.SMTP_SSL(args.smtp_host, int(args.smtp_port), timeout=20) as server:
+        server.login(args.smtp_user, args.smtp_password)
+        server.sendmail(args.smtp_user, [args.email_to], message.as_string())
+    print(f"[rt-minute] candidate email sent to {args.email_to} count={len(candidates)}", flush=True)
+
+
+def format_price(value: Any) -> str:
+    try:
+        return f"{float(value):.3f}"
+    except (TypeError, ValueError):
+        return "-"
+
+
 def load_candidate_pool_for_date(candidate_dir: Path, target_date: str, db: MarketDatabase) -> dict[str, Any] | None:
     paths = [
         candidate_dir / f"tomorrow_candidates_{target_date}.json",
@@ -646,7 +712,7 @@ def load_candidate_pool_for_date(candidate_dir: Path, target_date: str, db: Mark
             continue
         if not isinstance(payload, dict):
             continue
-        if index == 0 and payload.get("target_date") not in ("", None, target_date):
+        if payload.get("target_date") not in ("", None, target_date):
             continue
         setup_date = str(payload.get("setup_date") or "")
         latest_before = latest_daily_date_before(db, target_date)

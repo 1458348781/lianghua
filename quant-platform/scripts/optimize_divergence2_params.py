@@ -11,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -30,24 +30,42 @@ _WORKER_ARGS: dict[str, Any] = {}
 BASE_PARAMS: dict[str, Any] = {
     "max_positions": 2,
     "hold_days": 5,
-    "stop_loss": -0.02,
+    "stop_loss": -0.0115,
     "min_price": 3,
     "max_price": 500,
-    "min_turnover": 1.9,
-    "max_turnover": 33.2,
-    "day1_min_volume_ratio": 1.03,
-    "day1_max_volume_ratio": 3.2,
-    "range_min_amplitude_30": 0.214,
-    "range_min_return_20": -0.005,
-    "day2_min_pct_chg": -4.0,
-    "day2_max_pct_chg": 8.0,
-    "day2_max_volume_ratio": 1.94,
-    "day2_min_close_position": 0.41,
-    "day2_max_upper_shadow": 0.086,
-    "day2_min_close_vs_day1_close": 0.963,
-    "entry_min_open_gap_pct_chg": 1.3,
-    "entry_max_open_gap_pct_chg": 6.5,
-    "entry_min_high_from_open_pct_chg": 3.3,
+    "min_turnover": 5.7,
+    "max_turnover": 40.2,
+    "day1_min_volume_ratio": 0.85,
+    "day1_max_volume_ratio": 3.26,
+    "range_min_amplitude_30": 0.245,
+    "range_min_return_20": 0.091,
+    "day2_min_pct_chg": -2.6,
+    "day2_max_pct_chg": 6.2,
+    "day2_max_volume_ratio": 2.03,
+    "day2_min_close_position": 0.66,
+    "day2_max_upper_shadow": 0.082,
+    "day2_min_close_vs_day1_close": 1.002,
+    "entry_min_open_gap_pct_chg": 1.55,
+    "entry_max_open_gap_pct_chg": 4.5,
+    "entry_min_high_from_open_pct_chg": 4.5,
+    "profit_protect_trigger": 0.0,
+    "profit_protect_floor": 0.0,
+    "trailing_stop_trigger": 0.0,
+    "trailing_stop_drawdown": 0.0,
+    "partial_take_profit_trigger": 0.0,
+    "partial_take_profit_ratio": 0.0,
+    "partial_take_profit2_trigger": 0.0,
+    "partial_take_profit2_ratio": 0.0,
+    "entry_day_stop_loss": 0.0,
+    "entry_confirm_bars": 0,
+    "entry_confirm_pullback": 0.0,
+    "account_stop_drawdown": 0.0,
+    "account_stop_cooldown_days": 0,
+    "large_loss_cooldown_pct": 0.0,
+    "large_loss_cooldown_days": 0,
+    "market_min_ret20": -1.0,
+    "market_min_breadth20": 0.0,
+    "market_min_limitup_avg5": 0.0,
 }
 
 MODE_DEFAULTS = {
@@ -103,6 +121,29 @@ def main() -> None:
     parser.add_argument("--output-dir", default=str(RESULT_DIR))
     parser.add_argument("--seed", type=int, default=20260510)
     parser.add_argument("--min-trades", type=int, default=80)
+    parser.add_argument(
+        "--target-trades",
+        type=int,
+        default=0,
+        help="Optional preferred total trade count. Adds a mild frequency penalty/reward when > 0.",
+    )
+    parser.add_argument(
+        "--max-trades",
+        type=int,
+        default=0,
+        help="Optional upper comfort bound for total trade count. Only used with --target-trades.",
+    )
+    parser.add_argument(
+        "--score-mode",
+        choices=["default", "winrate65", "profit400_win65", "profit1000_win75_dd8"],
+        default="default",
+        help=(
+            "default optimizes the original score; winrate65 prioritizes win rate >= 65%; "
+            "profit400_win65 targets cumulative return > 400%, win rate > 65%, and enough trades; "
+            "profit1000_win75_dd8 targets cumulative return > 1000%, win rate > 75%, "
+            "at least 90 trades, and max drawdown <= 8%."
+        ),
+    )
     parser.add_argument("--top-n", type=int, default=50)
     parser.add_argument("--symbol-limit", type=int, default=0, help="Only for smoke testing.")
     parser.add_argument("--initial-cash", type=float, default=1_000_000)
@@ -150,6 +191,9 @@ def main() -> None:
         "symbols_by_year": {year: len(item.symbols) for year, item in years_data.items()},
         "seed": args.seed,
         "min_trades": args.min_trades,
+        "target_trades": args.target_trades,
+        "max_trades": args.max_trades,
+        "score_mode": args.score_mode,
         "top_n": args.top_n,
         "costs": {
             "initial_cash": args.initial_cash,
@@ -227,6 +271,7 @@ def sample_params(
     seed: int,
     base_params: dict[str, Any] | None = None,
     local_search: bool = False,
+    local_mode: str = "standard",
 ) -> list[dict[str, Any]]:
     rng = random.Random(seed)
     rows: list[dict[str, Any]] = []
@@ -238,7 +283,15 @@ def sample_params(
     attempts = 0
     while len(rows) < trials and attempts < trials * 50:
         attempts += 1
-        params = sample_local_params(rng, base) if local_search else sample_global_params(rng, base)
+        if local_search:
+            if local_mode == "standard":
+                params = sample_local_params(rng, base)
+            elif local_mode == "tight":
+                params = sample_tight_local_params(rng, base)
+            else:
+                raise ValueError(f"Unknown local_mode: {local_mode}")
+        else:
+            params = sample_global_params(rng, base)
         add_params(rows, seen, params)
     return rows
 
@@ -282,6 +335,24 @@ def sample_global_params(rng: random.Random, base_params: dict[str, Any]) -> dic
             "entry_min_open_gap_pct_chg": round(rng.uniform(0.0, 3.5), 1),
             "entry_max_open_gap_pct_chg": round(rng.uniform(3.0, 10.0), 1),
             "entry_min_high_from_open_pct_chg": round(rng.uniform(1.5, 7.0), 1),
+            "profit_protect_trigger": sample_optional_protect_trigger(rng),
+            "profit_protect_floor": sample_optional_protect_floor(rng),
+            "trailing_stop_trigger": sample_optional_trailing_trigger(rng),
+            "trailing_stop_drawdown": sample_optional_trailing_drawdown(rng),
+            "partial_take_profit_trigger": sample_optional_partial_trigger(rng),
+            "partial_take_profit_ratio": sample_optional_partial_ratio(rng),
+            "partial_take_profit2_trigger": sample_optional_partial2_trigger(rng),
+            "partial_take_profit2_ratio": sample_optional_partial2_ratio(rng),
+            "entry_day_stop_loss": sample_optional_entry_day_stop(rng),
+            "entry_confirm_bars": rng.choice([0, 0, 1, 1, 2, 3]),
+            "entry_confirm_pullback": round(rng.choice([0.0, 0.003, 0.005, 0.008, 0.01, 0.015]), 4),
+            "account_stop_drawdown": sample_optional_account_stop_drawdown(rng),
+            "account_stop_cooldown_days": sample_optional_account_stop_cooldown(rng),
+            "large_loss_cooldown_pct": sample_optional_large_loss_cooldown_pct(rng),
+            "large_loss_cooldown_days": sample_optional_large_loss_cooldown_days(rng),
+            "market_min_ret20": sample_optional_market_ret20(rng),
+            "market_min_breadth20": sample_optional_market_breadth20(rng),
+            "market_min_limitup_avg5": sample_optional_market_limitup_avg5(rng),
         }
     )
     return params
@@ -309,6 +380,75 @@ def sample_local_params(rng: random.Random, base_params: dict[str, Any]) -> dict
             "entry_min_open_gap_pct_chg": sample_float_near_step(rng, base_params["entry_min_open_gap_pct_chg"], 0.25, 0.8, 2.0, 0.05, 2),
             "entry_max_open_gap_pct_chg": sample_float_near_step(rng, base_params["entry_max_open_gap_pct_chg"], 0.35, 5.0, 7.0, 0.05, 2),
             "entry_min_high_from_open_pct_chg": sample_float_near_step(rng, base_params["entry_min_high_from_open_pct_chg"], 0.30, 2.8, 4.5, 0.05, 2),
+            "profit_protect_trigger": sample_optional_near(rng, base_params.get("profit_protect_trigger", 0.0), 0.015, 0.0, 0.12, 4, sample_optional_protect_trigger),
+            "profit_protect_floor": sample_optional_near(rng, base_params.get("profit_protect_floor", 0.0), 0.008, -0.005, 0.035, 4, sample_optional_protect_floor),
+            "trailing_stop_trigger": sample_optional_near(rng, base_params.get("trailing_stop_trigger", 0.0), 0.02, 0.0, 0.18, 4, sample_optional_trailing_trigger),
+            "trailing_stop_drawdown": sample_optional_near(rng, base_params.get("trailing_stop_drawdown", 0.0), 0.012, 0.0, 0.10, 4, sample_optional_trailing_drawdown),
+            "partial_take_profit_trigger": sample_optional_near(rng, base_params.get("partial_take_profit_trigger", 0.0), 0.02, 0.0, 0.20, 4, sample_optional_partial_trigger),
+            "partial_take_profit_ratio": sample_float_near(rng, base_params.get("partial_take_profit_ratio", 0.0), 0.15, 0.0, 0.75, 2),
+            "partial_take_profit2_trigger": sample_optional_near(rng, base_params.get("partial_take_profit2_trigger", 0.0), 0.025, 0.0, 0.28, 4, sample_optional_partial2_trigger),
+            "partial_take_profit2_ratio": sample_float_near(rng, base_params.get("partial_take_profit2_ratio", 0.0), 0.12, 0.0, 0.60, 2),
+            "entry_day_stop_loss": sample_entry_day_stop_near(rng, base_params.get("entry_day_stop_loss", 0.0), 0.008),
+            "entry_confirm_bars": sample_int_near(rng, base_params.get("entry_confirm_bars", 0), 1, 0, 3),
+            "entry_confirm_pullback": sample_float_near(rng, base_params.get("entry_confirm_pullback", 0.0), 0.004, 0.0, 0.02, 4),
+            "account_stop_drawdown": sample_account_stop_near(rng, base_params.get("account_stop_drawdown", 0.0), 0.012),
+            "account_stop_cooldown_days": sample_int_near(rng, base_params.get("account_stop_cooldown_days", 0), 1, 0, 5),
+            "large_loss_cooldown_pct": sample_large_loss_cooldown_near(rng, base_params.get("large_loss_cooldown_pct", 0.0), 0.01),
+            "large_loss_cooldown_days": sample_int_near(rng, base_params.get("large_loss_cooldown_days", 0), 1, 0, 8),
+            "market_min_ret20": sample_market_ret20_near(rng, base_params.get("market_min_ret20", -1.0), 0.035),
+            "market_min_breadth20": sample_market_breadth20_near(rng, base_params.get("market_min_breadth20", 0.0), 0.08),
+            "market_min_limitup_avg5": sample_market_limitup_avg5_near(rng, base_params.get("market_min_limitup_avg5", 0.0), 12.0),
+        }
+    )
+    return params
+
+
+def sample_tight_local_params(rng: random.Random, base_params: dict[str, Any]) -> dict[str, Any]:
+    params = dict(base_params)
+    params.update(
+        {
+            "max_positions": sample_int_near(rng, base_params["max_positions"], 0, 1, 8),
+            "hold_days": sample_int_near(rng, base_params["hold_days"], 1, 1, 12),
+            "stop_loss": sample_float_near_step(rng, base_params["stop_loss"], 0.003, -0.06, -0.01, 0.0005, 4),
+            "min_turnover": sample_float_near(rng, base_params["min_turnover"], 0.3, 0.5, 8.0, 1),
+            "max_turnover": sample_float_near(rng, base_params["max_turnover"], 1.0, 10.0, 50.0, 1),
+            "day1_min_volume_ratio": sample_float_near(rng, base_params["day1_min_volume_ratio"], 0.08, 0.5, 2.5, 2),
+            "day1_max_volume_ratio": sample_float_near(rng, base_params["day1_max_volume_ratio"], 0.18, 2.0, 8.0, 2),
+            "range_min_amplitude_30": sample_float_near(rng, base_params["range_min_amplitude_30"], 0.012, 0.05, 0.60, 3),
+            "range_min_return_20": sample_float_near(rng, base_params["range_min_return_20"], 0.01, -0.15, 0.30, 3),
+            "day2_min_pct_chg": sample_float_near_step(rng, base_params["day2_min_pct_chg"], 0.3, -8.0, 2.0, 0.1, 1),
+            "day2_max_pct_chg": sample_float_near_step(rng, base_params["day2_max_pct_chg"], 0.3, 3.0, 12.0, 0.1, 1),
+            "day2_max_volume_ratio": sample_float_near(rng, base_params["day2_max_volume_ratio"], 0.06, 1.0, 3.5, 2),
+            "day2_min_close_position": sample_float_near(rng, base_params["day2_min_close_position"], 0.02, 0.20, 0.90, 2),
+            "day2_max_upper_shadow": sample_float_near(rng, base_params["day2_max_upper_shadow"], 0.006, 0.02, 0.18, 3),
+            "day2_min_close_vs_day1_close": sample_float_near(rng, base_params["day2_min_close_vs_day1_close"], 0.006, 0.88, 1.08, 3),
+            "entry_min_open_gap_pct_chg": sample_float_near_step(
+                rng, base_params["entry_min_open_gap_pct_chg"], 0.15, 0.0, 3.5, 0.05, 2
+            ),
+            "entry_max_open_gap_pct_chg": sample_float_near_step(
+                rng, base_params["entry_max_open_gap_pct_chg"], 0.25, 3.0, 10.0, 0.05, 2
+            ),
+            "entry_min_high_from_open_pct_chg": sample_float_near_step(
+                rng, base_params["entry_min_high_from_open_pct_chg"], 0.15, 1.5, 7.0, 0.05, 2
+            ),
+            "profit_protect_trigger": sample_optional_near(rng, base_params.get("profit_protect_trigger", 0.0), 0.008, 0.0, 0.12, 4, sample_optional_protect_trigger),
+            "profit_protect_floor": sample_optional_near(rng, base_params.get("profit_protect_floor", 0.0), 0.004, -0.005, 0.035, 4, sample_optional_protect_floor),
+            "trailing_stop_trigger": sample_optional_near(rng, base_params.get("trailing_stop_trigger", 0.0), 0.012, 0.0, 0.18, 4, sample_optional_trailing_trigger),
+            "trailing_stop_drawdown": sample_optional_near(rng, base_params.get("trailing_stop_drawdown", 0.0), 0.006, 0.0, 0.10, 4, sample_optional_trailing_drawdown),
+            "partial_take_profit_trigger": sample_optional_near(rng, base_params.get("partial_take_profit_trigger", 0.0), 0.012, 0.0, 0.20, 4, sample_optional_partial_trigger),
+            "partial_take_profit_ratio": sample_float_near(rng, base_params.get("partial_take_profit_ratio", 0.0), 0.10, 0.0, 0.75, 2),
+            "partial_take_profit2_trigger": sample_optional_near(rng, base_params.get("partial_take_profit2_trigger", 0.0), 0.015, 0.0, 0.28, 4, sample_optional_partial2_trigger),
+            "partial_take_profit2_ratio": sample_float_near(rng, base_params.get("partial_take_profit2_ratio", 0.0), 0.08, 0.0, 0.60, 2),
+            "entry_day_stop_loss": sample_entry_day_stop_near(rng, base_params.get("entry_day_stop_loss", 0.0), 0.004),
+            "entry_confirm_bars": sample_int_near(rng, base_params.get("entry_confirm_bars", 0), 1, 0, 3),
+            "entry_confirm_pullback": sample_float_near(rng, base_params.get("entry_confirm_pullback", 0.0), 0.002, 0.0, 0.02, 4),
+            "account_stop_drawdown": sample_account_stop_near(rng, base_params.get("account_stop_drawdown", 0.0), 0.006),
+            "account_stop_cooldown_days": sample_int_near(rng, base_params.get("account_stop_cooldown_days", 0), 1, 0, 5),
+            "large_loss_cooldown_pct": sample_large_loss_cooldown_near(rng, base_params.get("large_loss_cooldown_pct", 0.0), 0.005),
+            "large_loss_cooldown_days": sample_int_near(rng, base_params.get("large_loss_cooldown_days", 0), 1, 0, 8),
+            "market_min_ret20": sample_market_ret20_near(rng, base_params.get("market_min_ret20", -1.0), 0.018),
+            "market_min_breadth20": sample_market_breadth20_near(rng, base_params.get("market_min_breadth20", 0.0), 0.04),
+            "market_min_limitup_avg5": sample_market_limitup_avg5_near(rng, base_params.get("market_min_limitup_avg5", 0.0), 6.0),
         }
     )
     return params
@@ -357,6 +497,182 @@ def sample_float_near_step(
     if start > end:
         return round(min(max(value, low), high), digits)
     return round(rng.randint(start, end) * step, digits)
+
+
+def sample_optional_near(
+    rng: random.Random,
+    center: Any,
+    radius: float,
+    low: float,
+    high: float,
+    digits: int,
+    fallback: Callable[[random.Random], float],
+) -> float:
+    value = float(center or 0)
+    if value <= 0:
+        return fallback(rng)
+    if rng.random() < 0.15:
+        return 0.0
+    sampled = rng.uniform(max(low, value - radius), min(high, value + radius))
+    return round(sampled, digits)
+
+
+def sample_optional_protect_trigger(rng: random.Random) -> float:
+    if rng.random() < 0.25:
+        return 0.0
+    return round(rng.uniform(0.035, 0.10), 4)
+
+
+def sample_optional_protect_floor(rng: random.Random) -> float:
+    if rng.random() < 0.20:
+        return 0.0
+    return round(rng.uniform(-0.003, 0.018), 4)
+
+
+def sample_optional_trailing_trigger(rng: random.Random) -> float:
+    if rng.random() < 0.45:
+        return 0.0
+    return round(rng.uniform(0.08, 0.18), 4)
+
+
+def sample_optional_trailing_drawdown(rng: random.Random) -> float:
+    if rng.random() < 0.45:
+        return 0.0
+    return round(rng.uniform(0.035, 0.09), 4)
+
+
+def sample_optional_partial_trigger(rng: random.Random) -> float:
+    if rng.random() < 0.35:
+        return 0.0
+    return round(rng.uniform(0.055, 0.16), 4)
+
+
+def sample_optional_partial_ratio(rng: random.Random) -> float:
+    if rng.random() < 0.35:
+        return 0.0
+    return round(rng.uniform(0.25, 0.60), 2)
+
+
+def sample_optional_partial2_trigger(rng: random.Random) -> float:
+    if rng.random() < 0.45:
+        return 0.0
+    return round(rng.uniform(0.10, 0.24), 4)
+
+
+def sample_optional_partial2_ratio(rng: random.Random) -> float:
+    if rng.random() < 0.45:
+        return 0.0
+    return round(rng.uniform(0.04, 0.35), 2)
+
+
+def sample_optional_entry_day_stop(rng: random.Random) -> float:
+    return 0.0
+
+
+def sample_entry_day_stop_near(rng: random.Random, center: Any, radius: float) -> float:
+    return 0.0
+
+
+def sample_optional_account_stop_drawdown(rng: random.Random) -> float:
+    if rng.random() < 0.55:
+        return 0.0
+    return round(rng.uniform(0.06, 0.095), 4)
+
+
+def sample_optional_account_stop_cooldown(rng: random.Random) -> int:
+    if rng.random() < 0.55:
+        return 0
+    return rng.randint(1, 5)
+
+
+def sample_account_stop_near(rng: random.Random, center: Any, radius: float) -> float:
+    try:
+        value = float(center or 0.0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value <= 0 and rng.random() < 0.35:
+        return 0.0
+    if value <= 0:
+        value = rng.uniform(0.065, 0.09)
+    return round(min(0.10, max(0.055, value + rng.uniform(-radius, radius))), 4)
+
+
+def sample_optional_large_loss_cooldown_pct(rng: random.Random) -> float:
+    if rng.random() < 0.60:
+        return 0.0
+    return round(rng.uniform(0.035, 0.07), 4)
+
+
+def sample_optional_large_loss_cooldown_days(rng: random.Random) -> int:
+    if rng.random() < 0.60:
+        return 0
+    return rng.randint(2, 8)
+
+
+def sample_large_loss_cooldown_near(rng: random.Random, center: Any, radius: float) -> float:
+    try:
+        value = float(center or 0.0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value <= 0 and rng.random() < 0.35:
+        return 0.0
+    if value <= 0:
+        value = rng.uniform(0.04, 0.06)
+    return round(min(0.08, max(0.025, value + rng.uniform(-radius, radius))), 4)
+
+
+def sample_optional_market_ret20(rng: random.Random) -> float:
+    if rng.random() < 0.35:
+        return -1.0
+    return round(rng.uniform(-0.035, 0.06), 4)
+
+
+def sample_optional_market_breadth20(rng: random.Random) -> float:
+    if rng.random() < 0.35:
+        return 0.0
+    return round(rng.uniform(0.35, 0.66), 3)
+
+
+def sample_optional_market_limitup_avg5(rng: random.Random) -> float:
+    if rng.random() < 0.40:
+        return 0.0
+    return round(rng.uniform(25.0, 140.0), 1)
+
+
+def sample_market_ret20_near(rng: random.Random, center: Any, radius: float) -> float:
+    try:
+        value = float(center if center not in ("", None) else -1.0)
+    except (TypeError, ValueError):
+        value = -1.0
+    if value <= -0.9:
+        if rng.random() < 0.65:
+            return -1.0
+        value = rng.uniform(-0.02, 0.04)
+    return round(rng.uniform(max(-1.0, value - radius), min(0.10, value + radius)), 4)
+
+
+def sample_market_breadth20_near(rng: random.Random, center: Any, radius: float) -> float:
+    try:
+        value = float(center or 0.0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value <= 0:
+        if rng.random() < 0.60:
+            return 0.0
+        value = rng.uniform(0.42, 0.58)
+    return round(rng.uniform(max(0.0, value - radius), min(0.75, value + radius)), 3)
+
+
+def sample_market_limitup_avg5_near(rng: random.Random, center: Any, radius: float) -> float:
+    try:
+        value = float(center or 0.0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value <= 0:
+        if rng.random() < 0.60:
+            return 0.0
+        value = rng.uniform(35.0, 100.0)
+    return round(rng.uniform(max(0.0, value - radius), min(180.0, value + radius)), 1)
 
 
 def load_years_data(
@@ -414,7 +730,13 @@ def run_combo(
             row.update(prefix_metrics(year, yearly[year]))
         metrics = aggregate_yearly_metrics(yearly)
         row.update(prefix_metrics("all", metrics))
-        row["score"] = score_metrics(metrics, int(_WORKER_ARGS.get("min_trades") or 0))
+        row["score"] = score_metrics(
+            metrics,
+            int(_WORKER_ARGS.get("min_trades") or 0),
+            int(_WORKER_ARGS.get("target_trades") or 0),
+            int(_WORKER_ARGS.get("max_trades") or 0),
+            str(_WORKER_ARGS.get("score_mode") or "default"),
+        )
         row["error"] = ""
     except Exception as exc:
         row.update(prefix_metrics("all", {}))
@@ -482,7 +804,13 @@ def aggregate_yearly_metrics(yearly: dict[str, dict[str, Any]]) -> dict[str, Any
     }
 
 
-def score_metrics(metrics: dict[str, Any], min_trades: int) -> float:
+def score_metrics(
+    metrics: dict[str, Any],
+    min_trades: int,
+    target_trades: int = 0,
+    max_trades: int = 0,
+    score_mode: str = "default",
+) -> float:
     annual = float(metrics.get("annual_return") or 0)
     cumulative = float(metrics.get("cumulative_return") or 0)
     drawdown = abs(float(metrics.get("max_drawdown") or 0))
@@ -493,9 +821,77 @@ def score_metrics(metrics: dict[str, Any], min_trades: int) -> float:
     trades = int(metrics.get("trade_count") or 0)
     if trades <= 0:
         return -999.0
+    if score_mode == "winrate65":
+        return score_metrics_winrate65(
+            annual=annual,
+            cumulative=cumulative,
+            drawdown=drawdown,
+            sharpe=sharpe,
+            win_rate=win_rate,
+            avg_trade=avg_trade,
+            worst_trade=worst_trade,
+            trades=trades,
+            min_trades=min_trades,
+            target_trades=target_trades,
+            max_trades=max_trades,
+        )
+    if score_mode == "profit400_win65":
+        return score_metrics_profit400_win65(
+            annual=annual,
+            cumulative=cumulative,
+            drawdown=drawdown,
+            sharpe=sharpe,
+            win_rate=win_rate,
+            avg_trade=avg_trade,
+            worst_trade=worst_trade,
+            trades=trades,
+            min_trades=min_trades,
+            target_trades=target_trades,
+            max_trades=max_trades,
+        )
+    if score_mode == "profit1000_win75_dd8":
+        return score_metrics_profit1000_win75_dd8(
+            annual=annual,
+            cumulative=cumulative,
+            drawdown=drawdown,
+            sharpe=sharpe,
+            win_rate=win_rate,
+            avg_trade=avg_trade,
+            worst_trade=worst_trade,
+            trades=trades,
+            min_trades=min_trades,
+            target_trades=target_trades,
+            max_trades=max_trades,
+        )
+    if score_mode == "profit1000_win80_train":
+        return score_metrics_profit1000_win80_train(
+            annual=annual,
+            cumulative=cumulative,
+            drawdown=drawdown,
+            sharpe=sharpe,
+            win_rate=win_rate,
+            avg_trade=avg_trade,
+            worst_trade=worst_trade,
+            trades=trades,
+            min_trades=min_trades,
+            target_trades=target_trades,
+            max_trades=max_trades,
+        )
     trade_penalty = max(0.0, (min_trades - trades) / max(1, min_trades))
     if trades < min_trades / 2:
         trade_penalty += 0.75
+    frequency_adjustment = 0.0
+    if target_trades > 0:
+        target = max(1, int(target_trades))
+        upper = max(int(max_trades), target)
+        if trades < target:
+            frequency_adjustment -= ((target - trades) / target) * 24.0
+        elif upper > target:
+            frequency_adjustment += min(1.0, (trades - target) / (upper - target)) * 4.0
+        else:
+            frequency_adjustment += 2.0
+        if max_trades > 0 and trades > max_trades:
+            frequency_adjustment -= ((trades - max_trades) / max(1, max_trades)) * 8.0
     score = (
         annual * 25
         + cumulative * 8
@@ -505,6 +901,293 @@ def score_metrics(metrics: dict[str, Any], min_trades: int) -> float:
         - drawdown * 60
         - worst_trade * 25
         - trade_penalty * 40
+        + frequency_adjustment
+    )
+    return round(score, 6)
+
+
+def score_metrics_winrate65(
+    *,
+    annual: float,
+    cumulative: float,
+    drawdown: float,
+    sharpe: float,
+    win_rate: float,
+    avg_trade: float,
+    worst_trade: float,
+    trades: int,
+    min_trades: int,
+    target_trades: int,
+    max_trades: int,
+) -> float:
+    """Score for the high-win-rate phase.
+
+    This deliberately makes win_rate >= 65% a strong gate, then ranks by
+    cumulative return and keeps enough trades to avoid one-off lucky samples.
+    """
+    target = max(1, int(target_trades or min_trades or 40))
+    upper = max(int(max_trades or 0), target)
+    trade_score = min(1.0, trades / target) * 30.0
+    if upper > target and trades > target:
+        trade_score += min(1.0, (trades - target) / (upper - target)) * 15.0
+    if min_trades > 0 and trades < min_trades:
+        trade_score -= ((min_trades - trades) / max(1, min_trades)) * 80.0
+    if min_trades > 0 and trades < min_trades / 2:
+        trade_score -= 100.0
+
+    win_score = win_rate * 120.0
+    if win_rate < 0.65:
+        win_score -= 150.0 + (0.65 - win_rate) * 2000.0
+    else:
+        win_score += (win_rate - 0.65) * 160.0
+
+    score = (
+        cumulative * 100.0
+        + annual * 15.0
+        + sharpe * 4.0
+        + avg_trade * 80.0
+        - drawdown * 55.0
+        - worst_trade * 30.0
+        + win_score
+        + trade_score
+    )
+    return round(score, 6)
+
+
+def score_metrics_profit400_win65(
+    *,
+    annual: float,
+    cumulative: float,
+    drawdown: float,
+    sharpe: float,
+    win_rate: float,
+    avg_trade: float,
+    worst_trade: float,
+    trades: int,
+    min_trades: int,
+    target_trades: int,
+    max_trades: int,
+) -> float:
+    """Score for the final target: >400% return, >65% win rate, enough trades."""
+    target_cumulative = 4.0
+    target_win_rate = 0.65
+    min_required_trades = max(1, int(min_trades or 40))
+    target = max(min_required_trades, int(target_trades or 60))
+    upper = max(int(max_trades or 0), target)
+
+    profit_progress = min(1.0, cumulative / target_cumulative) * 360.0
+    if cumulative >= target_cumulative:
+        profit_progress += min(90.0, (cumulative - target_cumulative) * 45.0)
+    else:
+        profit_progress -= (target_cumulative - cumulative) * 130.0
+
+    win_progress = min(1.0, win_rate / target_win_rate) * 300.0
+    if win_rate >= target_win_rate:
+        win_progress += min(180.0, (win_rate - target_win_rate) * 420.0)
+    else:
+        win_progress -= (target_win_rate - win_rate) * 1300.0
+
+    trade_progress = min(1.0, trades / min_required_trades) * 90.0
+    if trades < min_required_trades:
+        trade_progress -= ((min_required_trades - trades) / min_required_trades) * 260.0
+    elif trades < target:
+        trade_progress += ((trades - min_required_trades) / max(1, target - min_required_trades)) * 35.0
+    elif upper > target:
+        trade_progress += 35.0 + min(1.0, (trades - target) / (upper - target)) * 20.0
+    else:
+        trade_progress += 35.0
+    if max_trades > 0 and trades > max_trades:
+        trade_progress -= ((trades - max_trades) / max(1, max_trades)) * 40.0
+
+    score = (
+        profit_progress
+        + win_progress
+        + trade_progress
+        + annual * 10.0
+        + sharpe * 3.0
+        + avg_trade * 60.0
+        - drawdown * 70.0
+        - worst_trade * 35.0
+    )
+    return round(score, 6)
+
+
+def score_metrics_profit1000_win75_dd8(
+    *,
+    annual: float,
+    cumulative: float,
+    drawdown: float,
+    sharpe: float,
+    win_rate: float,
+    avg_trade: float,
+    worst_trade: float,
+    trades: int,
+    min_trades: int,
+    target_trades: int,
+    max_trades: int,
+) -> float:
+    """Score for an executable high-return target.
+
+    The hard target is cumulative return >= 1000%, win rate >= 75%, at least
+    90 trades, and max drawdown <= 8%.  The score still gives near-misses a
+    gradient so the ML stage can learn its way toward the constrained region.
+    """
+    target_cumulative = 10.0
+    target_win_rate = 0.75
+    target_drawdown = 0.08
+    min_required_trades = max(90, int(min_trades or 90))
+    target = max(min_required_trades, int(target_trades or 110))
+    upper = max(int(max_trades or 0), target)
+
+    profit_progress = min(1.0, max(0.0, cumulative) / target_cumulative) * 520.0
+    if cumulative >= target_cumulative:
+        profit_progress += 280.0 + min(520.0, (cumulative - target_cumulative) * 70.0)
+    else:
+        profit_progress -= (target_cumulative - cumulative) * 150.0
+
+    win_progress = min(1.0, max(0.0, win_rate) / target_win_rate) * 360.0
+    if win_rate >= target_win_rate:
+        win_progress += 220.0 + min(220.0, (win_rate - target_win_rate) * 900.0)
+    else:
+        win_progress -= (target_win_rate - win_rate) * 2600.0
+
+    trade_progress = min(1.0, trades / min_required_trades) * 170.0
+    if trades < min_required_trades:
+        trade_progress -= ((min_required_trades - trades) / min_required_trades) * 700.0
+    elif trades < target:
+        trade_progress += ((trades - min_required_trades) / max(1, target - min_required_trades)) * 80.0
+    elif upper > target:
+        trade_progress += 80.0 + min(1.0, (trades - target) / (upper - target)) * 50.0
+    else:
+        trade_progress += 80.0
+    if max_trades > 0 and trades > max_trades:
+        trade_progress -= ((trades - max_trades) / max(1, max_trades)) * 60.0
+
+    drawdown_progress = max(0.0, target_drawdown - drawdown) * 5600.0
+    if drawdown <= target_drawdown:
+        drawdown_progress += 520.0
+    else:
+        drawdown_progress -= (drawdown - target_drawdown) * 36000.0
+        if cumulative >= target_cumulative and win_rate >= target_win_rate and trades >= min_required_trades:
+            drawdown_progress -= (drawdown - target_drawdown) * 52000.0
+        if drawdown > 0.10:
+            drawdown_progress -= (drawdown - 0.10) * 24000.0
+        if drawdown > 0.12:
+            drawdown_progress -= (drawdown - 0.12) * 36000.0
+
+    target_bonus = 0.0
+    if (
+        cumulative >= target_cumulative
+        and win_rate >= target_win_rate
+        and trades >= min_required_trades
+        and drawdown <= target_drawdown
+    ):
+        target_bonus = (
+            1200.0
+            + min(600.0, (cumulative - target_cumulative) * 90.0)
+            + min(250.0, (win_rate - target_win_rate) * 1000.0)
+            + min(180.0, (trades - min_required_trades) * 3.0)
+            + min(240.0, (target_drawdown - drawdown) * 4500.0)
+        )
+
+    score = (
+        profit_progress
+        + win_progress
+        + trade_progress
+        + drawdown_progress
+        + target_bonus
+        + annual * 9.0
+        + sharpe * 4.0
+        + avg_trade * 80.0
+        - worst_trade * 45.0
+        - drawdown * 220.0
+    )
+    return round(score, 6)
+
+
+def score_metrics_profit1000_win80_train(
+    *,
+    annual: float,
+    cumulative: float,
+    drawdown: float,
+    sharpe: float,
+    win_rate: float,
+    avg_trade: float,
+    worst_trade: float,
+    trades: int,
+    min_trades: int,
+    target_trades: int,
+    max_trades: int,
+) -> float:
+    """Training-only score for the 24-26 / 20-23 heldout workflow.
+
+    The optimizer is allowed to see only 2024-2026 metrics.  The hard train
+    target is cumulative return >= 1000%, win rate >= 80%, and at least 90
+    trades.  Drawdown remains a strong penalty because paper-high returns with
+    fragile equity curves tend to fail out of sample.
+    """
+    target_cumulative = 10.0
+    target_win_rate = 0.80
+    target_drawdown = 0.10
+    min_required_trades = max(90, int(min_trades or 90))
+    target = max(min_required_trades, int(target_trades or 120))
+    upper = max(int(max_trades or 0), target)
+
+    profit_progress = min(1.0, max(0.0, cumulative) / target_cumulative) * 540.0
+    if cumulative >= target_cumulative:
+        profit_progress += 320.0 + min(520.0, (cumulative - target_cumulative) * 65.0)
+    else:
+        profit_progress -= (target_cumulative - cumulative) * 170.0
+
+    win_progress = min(1.0, max(0.0, win_rate) / target_win_rate) * 430.0
+    if win_rate >= target_win_rate:
+        win_progress += 340.0 + min(260.0, (win_rate - target_win_rate) * 1100.0)
+    else:
+        win_progress -= (target_win_rate - win_rate) * 3400.0
+
+    trade_progress = min(1.0, trades / min_required_trades) * 210.0
+    if trades < min_required_trades:
+        trade_progress -= ((min_required_trades - trades) / min_required_trades) * 900.0
+    elif trades < target:
+        trade_progress += ((trades - min_required_trades) / max(1, target - min_required_trades)) * 90.0
+    elif upper > target:
+        trade_progress += 90.0 + min(1.0, (trades - target) / (upper - target)) * 45.0
+    else:
+        trade_progress += 90.0
+    if max_trades > 0 and trades > max_trades:
+        trade_progress -= ((trades - max_trades) / max(1, max_trades)) * 75.0
+
+    drawdown_progress = max(0.0, target_drawdown - drawdown) * 4200.0
+    if drawdown <= target_drawdown:
+        drawdown_progress += 300.0
+    else:
+        drawdown_progress -= (drawdown - target_drawdown) * 22000.0
+        if cumulative >= target_cumulative and win_rate >= target_win_rate and trades >= min_required_trades:
+            drawdown_progress -= (drawdown - target_drawdown) * 32000.0
+        if drawdown > 0.15:
+            drawdown_progress -= (drawdown - 0.15) * 18000.0
+
+    target_bonus = 0.0
+    if cumulative >= target_cumulative and win_rate >= target_win_rate and trades >= min_required_trades:
+        target_bonus = (
+            1300.0
+            + min(650.0, (cumulative - target_cumulative) * 80.0)
+            + min(320.0, (win_rate - target_win_rate) * 1200.0)
+            + min(220.0, (trades - min_required_trades) * 3.5)
+            + min(180.0, max(0.0, target_drawdown - drawdown) * 3000.0)
+        )
+
+    score = (
+        profit_progress
+        + win_progress
+        + trade_progress
+        + drawdown_progress
+        + target_bonus
+        + annual * 8.0
+        + sharpe * 4.0
+        + avg_trade * 95.0
+        - worst_trade * 55.0
+        - drawdown * 260.0
     )
     return round(score, 6)
 

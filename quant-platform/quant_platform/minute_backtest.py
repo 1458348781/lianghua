@@ -27,6 +27,9 @@ class MinutePosition:
     entry_price: float
     amount: float
     quantity: float
+    high_watermark: float = 0.0
+    partial_taken: bool = False
+    partial2_taken: bool = False
 
 
 class DivergenceMinuteBacktestEngine:
@@ -68,9 +71,13 @@ class DivergenceMinuteBacktestEngine:
         trades: list[dict[str, Any]] = []
         equity_curve: list[dict[str, Any]] = []
         daily_rows = {symbol: {row["trade_date"]: row for row in rows} for symbol, rows in history.items()}
+        risk_state: dict[str, Any] = {"cooldown_until_index": -1}
 
-        for trade_date in calendar:
-            day_candidates = candidates_by_date.get(trade_date, {})
+        for trade_index, trade_date in enumerate(calendar):
+            if int(risk_state.get("cooldown_until_index") or -1) >= trade_index:
+                day_candidates = {}
+            else:
+                day_candidates = candidates_by_date.get(trade_date, {})
             minute_symbols = sorted(set(day_candidates) | set(positions))
             minute_rows = self._query_minutes(trade_date, minute_symbols)
             if minute_symbols:
@@ -85,6 +92,8 @@ class DivergenceMinuteBacktestEngine:
                 positions=positions,
                 trades=trades,
                 trade_date=trade_date,
+                trade_index=trade_index,
+                risk_state=risk_state,
                 daily_rows=daily_rows,
                 hold_days=hold_days,
                 max_positions=max_positions,
@@ -223,6 +232,35 @@ class DivergenceMinuteBacktestEngine:
         calendar_index = self.config.get("calendar_index", {})
         return max(0, int(calendar_index.get(trade_date, 0)) - int(calendar_index.get(entry_date, 0)))
 
+    def _dynamic_stop_price(self, position: MinutePosition, peak_price: float) -> tuple[float, str, str]:
+        params = self.strategy.params
+        base_stop = position.entry_price * (1 + float(params["stop_loss"]))
+        stop_price = base_stop
+        stop_reason = "stop"
+        open_reason = "stop_open"
+        if position.entry_price <= 0:
+            return stop_price, stop_reason, open_reason
+
+        peak_return = peak_price / position.entry_price - 1 if peak_price > 0 else 0.0
+        protect_trigger = float(params.get("profit_protect_trigger") or 0.0)
+        protect_floor = float(params.get("profit_protect_floor") or 0.0)
+        if protect_trigger > 0 and peak_return >= protect_trigger:
+            protect_stop = position.entry_price * (1 + protect_floor)
+            if protect_stop > stop_price:
+                stop_price = protect_stop
+                stop_reason = "profit_protect"
+                open_reason = "profit_protect_open"
+
+        trailing_trigger = float(params.get("trailing_stop_trigger") or 0.0)
+        trailing_drawdown = float(params.get("trailing_stop_drawdown") or 0.0)
+        if trailing_trigger > 0 and trailing_drawdown > 0 and peak_return >= trailing_trigger:
+            trailing_stop = peak_price * (1 - trailing_drawdown)
+            if trailing_stop > stop_price:
+                stop_price = trailing_stop
+                stop_reason = "trailing_stop"
+                open_reason = "trailing_stop_open"
+        return stop_price, stop_reason, open_reason
+
     def _process_intraday_events(
         self,
         minute_rows: list[dict[str, Any]],
@@ -230,6 +268,8 @@ class DivergenceMinuteBacktestEngine:
         positions: dict[str, MinutePosition],
         trades: list[dict[str, Any]],
         trade_date: str,
+        trade_index: int,
+        risk_state: dict[str, Any],
         daily_rows: dict[str, dict[str, dict[str, Any]]],
         hold_days: int,
         max_positions: int,
@@ -241,34 +281,99 @@ class DivergenceMinuteBacktestEngine:
         exit_state: dict[str, dict[str, float]] = {}
         entry_state: dict[str, dict[str, float]] = {}
         triggered_symbols: set[str] = set()
+        large_loss_cooldown_pct = float(self.strategy.params.get("large_loss_cooldown_pct") or 0.0)
+        large_loss_cooldown_days = int(float(self.strategy.params.get("large_loss_cooldown_days") or 0))
         for row in minute_rows:
             symbol = str(row["symbol"])
             current_time = str(row["trade_time"])
 
             position = positions.get(symbol)
             if position is not None:
+                row_high = float(row["high"] or 0)
                 item = exit_state.setdefault(
                     symbol,
                     {
-                        "high": float(row["high"] or 0),
+                        "high": row_high,
                         "low": float(row["low"] or 0),
                         "first_open": float(row["open"] or 0),
                         "first_seen": 1.0,
                     },
                 )
-                item["high"] = max(float(item["high"]), float(row["high"] or 0))
+                prior_peak = max(float(position.high_watermark or 0), position.entry_price)
+                item["high"] = max(float(item["high"]), row_high)
                 row_low = float(row["low"] or 0)
                 item["low"] = min(float(item["low"]), row_low) if item["low"] else row_low
-                if trade_date != position.entry_date:
-                    exit_price = 0.0
-                    reason = ""
-                    stop_price = position.entry_price * (1 + float(self.strategy.params["stop_loss"]))
+                exit_price = 0.0
+                reason = ""
+                if trade_date == position.entry_date:
+                    item["first_seen"] = 0.0
+                else:
+                    stop_price, stop_reason, open_reason = self._dynamic_stop_price(position, prior_peak)
                     if item.get("first_seen") == 1.0 and float(item.get("first_open") or 0) > 0 and float(item["first_open"]) <= stop_price:
                         exit_price = float(item["first_open"])
-                        reason = "stop_open"
+                        reason = open_reason
                     elif row_low <= stop_price:
                         exit_price = stop_price
-                        reason = "stop"
+                        reason = stop_reason
+                    elif current_time[-8:] < "14:55:00":
+                        partial_levels = [
+                            (
+                                "partial_take_profit",
+                                "partial_taken",
+                                float(self.strategy.params.get("partial_take_profit_trigger") or 0.0),
+                                max(0.0, min(0.95, float(self.strategy.params.get("partial_take_profit_ratio") or 0.0))),
+                            ),
+                            (
+                                "partial_take_profit2",
+                                "partial2_taken",
+                                float(self.strategy.params.get("partial_take_profit2_trigger") or 0.0),
+                                max(0.0, min(0.95, float(self.strategy.params.get("partial_take_profit2_ratio") or 0.0))),
+                            ),
+                        ]
+                        for partial_reason, partial_flag, partial_trigger, partial_ratio in partial_levels:
+                            partial_price = position.entry_price * (1 + partial_trigger)
+                            if (
+                                bool(getattr(position, partial_flag))
+                                or partial_trigger <= 0
+                                or partial_ratio <= 0
+                                or row_high < partial_price
+                            ):
+                                continue
+                            lot_size = board_lot_size(symbol)
+                            sell_quantity = int(position.quantity * partial_ratio / lot_size) * lot_size
+                            if sell_quantity >= position.quantity:
+                                sell_quantity = int((position.quantity - lot_size) / lot_size) * lot_size
+                            if sell_quantity > 0:
+                                part_exit_price = partial_price * (1 - slippage_rate)
+                                gross = sell_quantity * part_exit_price
+                                commission = gross * commission_rate
+                                tax = gross * stamp_tax_rate
+                                basis_ratio = sell_quantity / position.quantity if position.quantity else 0.0
+                                cost_basis = position.amount * basis_ratio
+                                proceeds = gross - commission - tax
+                                pnl = proceeds - cost_basis
+                                trades.append(
+                                    {
+                                        "trade_date": trade_date,
+                                        "trade_time": current_time,
+                                        "symbol": symbol,
+                                        "name": self.symbol_names.get(symbol, ""),
+                                        "side": "sell",
+                                        "quantity": round(sell_quantity, 4),
+                                        "price": round(part_exit_price, 4),
+                                        "amount": round(gross, 2),
+                                        "commission": round(commission, 2),
+                                        "tax": round(tax, 2),
+                                        "reason": partial_reason,
+                                        "pnl": round(pnl, 2),
+                                        "pnl_pct": pnl / cost_basis if cost_basis else 0.0,
+                                        "price_return": part_exit_price / position.entry_price - 1 if position.entry_price else 0.0,
+                                    }
+                                )
+                                cash += proceeds
+                                position.amount -= cost_basis
+                                position.quantity -= sell_quantity
+                                setattr(position, partial_flag, True)
                     elif current_time[-8:] >= "14:55:00":
                         daily_row = daily_rows.get(symbol, {}).get(trade_date, {})
                         pre_close = float(daily_row.get("pre_close") or daily_row.get("open") or 0)
@@ -283,6 +388,7 @@ class DivergenceMinuteBacktestEngine:
                         }
                         if self.strategy._is_limit_up(symbol, minute_day):  # type: ignore[attr-defined]
                             item["first_seen"] = 0.0
+                            position.high_watermark = max(prior_peak, float(item["high"]), row_high)
                             continue
                         if self.strategy._hit_limit_up(symbol, minute_day):  # type: ignore[attr-defined]
                             exit_price = float(row["close"] or 0)
@@ -291,35 +397,45 @@ class DivergenceMinuteBacktestEngine:
                             exit_price = float(row["close"] or 0)
                             reason = "expiry"
                     item["first_seen"] = 0.0
-                    if exit_price > 0:
-                        exit_price *= 1 - slippage_rate
-                        gross = position.quantity * exit_price
-                        commission = gross * commission_rate
-                        tax = gross * stamp_tax_rate
-                        proceeds = gross - commission - tax
-                        pnl = proceeds - position.amount
-                        trades.append(
-                            {
-                                "trade_date": trade_date,
-                                "trade_time": current_time,
-                                "symbol": symbol,
-                                "name": self.symbol_names.get(symbol, ""),
-                                "side": "sell",
-                                "quantity": round(position.quantity, 4),
-                                "price": round(exit_price, 4),
-                                "amount": round(gross, 2),
-                                "commission": round(commission, 2),
-                                "tax": round(tax, 2),
-                                "reason": reason,
-                                "pnl": round(pnl, 2),
-                                "pnl_pct": pnl / position.amount if position.amount else 0.0,
-                                "price_return": exit_price / position.entry_price - 1 if position.entry_price else 0.0,
-                            }
+                if exit_price > 0:
+                    exit_price *= 1 - slippage_rate
+                    gross = position.quantity * exit_price
+                    commission = gross * commission_rate
+                    tax = gross * stamp_tax_rate
+                    proceeds = gross - commission - tax
+                    pnl = proceeds - position.amount
+                    trades.append(
+                        {
+                            "trade_date": trade_date,
+                            "trade_time": current_time,
+                            "symbol": symbol,
+                            "name": self.symbol_names.get(symbol, ""),
+                            "side": "sell",
+                            "quantity": round(position.quantity, 4),
+                            "price": round(exit_price, 4),
+                            "amount": round(gross, 2),
+                            "commission": round(commission, 2),
+                            "tax": round(tax, 2),
+                            "reason": reason,
+                            "pnl": round(pnl, 2),
+                            "pnl_pct": pnl / position.amount if position.amount else 0.0,
+                            "price_return": exit_price / position.entry_price - 1 if position.entry_price else 0.0,
+                        }
+                    )
+                    cash += proceeds
+                    positions.pop(symbol, None)
+                    pnl_pct = pnl / position.amount if position.amount else 0.0
+                    if large_loss_cooldown_pct > 0 and large_loss_cooldown_days > 0 and pnl_pct <= -large_loss_cooldown_pct:
+                        risk_state["cooldown_until_index"] = max(
+                            int(risk_state.get("cooldown_until_index") or -1),
+                            trade_index + large_loss_cooldown_days,
                         )
-                        cash += proceeds
-                        positions.pop(symbol, None)
+                if symbol in positions:
+                    position.high_watermark = max(prior_peak, float(item["high"]), row_high)
 
             if symbol not in candidates or symbol in triggered_symbols:
+                continue
+            if int(risk_state.get("cooldown_until_index") or -1) >= trade_index:
                 continue
             previous = candidates[symbol]["previous_row"]
             item = entry_state.setdefault(
@@ -330,6 +446,9 @@ class DivergenceMinuteBacktestEngine:
                     "low": float(row["low"] or 0),
                     "volume": 0.0,
                     "amount": 0.0,
+                    "triggered": 0.0,
+                    "trigger_price": 0.0,
+                    "confirm_count": 0.0,
                 },
             )
             item["high"] = max(float(item["high"]), float(row["high"] or 0))
@@ -355,12 +474,30 @@ class DivergenceMinuteBacktestEngine:
             }
             if not self.strategy._entry_day_ok(previous, entry_row):  # type: ignore[attr-defined]
                 continue
+            raw_entry_price = self.strategy._entry_price(previous, entry_row)  # type: ignore[attr-defined]
+            confirm_bars = int(float(self.strategy.params.get("entry_confirm_bars") or 0))
+            confirm_pullback = max(0.0, float(self.strategy.params.get("entry_confirm_pullback") or 0.0))
+            if confirm_bars > 0:
+                if item.get("triggered") != 1.0:
+                    item["triggered"] = 1.0
+                    item["trigger_price"] = raw_entry_price
+                    item["confirm_count"] = 0.0
+                raw_entry_price = float(item.get("trigger_price") or raw_entry_price)
+                if row_low <= raw_entry_price * (1 - confirm_pullback):
+                    item["confirm_count"] = 0.0
+                    continue
+                if close < raw_entry_price:
+                    continue
+                item["confirm_count"] = float(item.get("confirm_count") or 0.0) + 1.0
+                if item["confirm_count"] < confirm_bars:
+                    continue
+                raw_entry_price = max(raw_entry_price, close)
             triggered_symbols.add(symbol)
             if symbol in positions or len(positions) >= max_positions:
                 continue
             remaining_slots = max(1, max_positions - len(positions))
             budget = cash / remaining_slots
-            entry_price = self.strategy._entry_price(previous, entry_row) * (1 + slippage_rate)  # type: ignore[attr-defined]
+            entry_price = raw_entry_price * (1 + slippage_rate)
             if entry_price <= 0:
                 continue
             lot_size = board_lot_size(symbol)
