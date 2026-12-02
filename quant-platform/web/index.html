@@ -1,428 +1,439 @@
-<!doctype html>
+<!DOCTYPE html>
+
 <html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>可视化量化平台</title>
-    <link rel="stylesheet" href="/styles.css" />
-    <script src="/vendor/echarts.min.js"></script>
-  </head>
-  <body>
-    <aside class="rail">
-      <div class="brand">
-        <span>Q</span>
-        <strong>量化研究台</strong>
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>量化研究台 · 遥测终端</title>
+<link href="/tokens.css" rel="stylesheet"/><link href="/styles.css" rel="stylesheet"/>
+<script defer="" src="/vendor/echarts.min.js"></script>
+</head>
+<body>
+<aside class="rail">
+<div class="brand"><span class="brand-mark">Q<i></i></span><div><strong>量化研究台</strong><small>QUANT / TERMINAL</small></div></div>
+<nav><a aria-label="总览" data-view="overview" href="#overview" title="总览"><span aria-hidden="true" class="nav-icon">◫</span><span class="nav-label">总览</span></a><a aria-label="研究" data-view="lab" href="#lab" title="研究"><span aria-hidden="true" class="nav-icon">⌕</span><span class="nav-label">研究</span></a><a aria-label="盯盘" data-view="watch" href="#watch" title="盯盘"><span aria-hidden="true" class="nav-icon">⌁</span><span class="nav-label">盯盘</span></a><a aria-label="持仓" data-view="portfolio" href="#portfolio" title="持仓"><span aria-hidden="true" class="nav-icon">▤</span><span class="nav-label">持仓</span></a><a aria-label="报告" data-view="result" href="#result" title="报告"><span aria-hidden="true" class="nav-icon">▥</span><span class="nav-label">报告</span></a></nav>
+<div class="rail-caption">RESEARCH WORKSPACE<br/><span>从信号，到决策。</span></div><div class="rail-note">
+<b>本地数据</b>
+<em id="health">检查中</em>
+</div>
+</aside>
+<main>
+<header class="mast"><div><div class="eyebrow">WORKSPACE <span>/</span> <span id="viewIndex">01 — OVERVIEW</span></div><h1 id="viewTitle">市场总览</h1><p id="viewDescription">汇集实时信号与持仓变化，关注下一步行动。</p></div><div class="mast-actions"><span class="session-label">LOCAL WORKSPACE</span><button id="refreshSymbols">刷新数据</button><button data-open="paramsDrawer">参数设置 ↗</button></div></header><div class="inline-error" hidden="" id="workspaceError" role="alert"><span aria-hidden="true">!</span><span id="workspaceErrorText"></span><button id="reloadWorkspace">重新加载</button></div>
+<section class="view" id="overview">
+<section class="panel champion-overview" id="championOverview" aria-labelledby="championTitle" hidden>
+  <header class="champion-heading">
+    <h2 id="championTitle">默认冠军组合 · 遥测总览</h2>
+    <ul class="champion-badges" aria-label="冠军披露">
+      <li class="champion-badge champion-default">用户指定默认</li>
+      <li class="champion-badge champion-record">R91 历史回测最高纪录</li>
+      <li class="champion-badge champion-warning">研究双参考硬门槛：未晋级</li>
+      <li class="champion-badge champion-audited" id="championAudit" hidden></li>
+    </ul>
+    <p class="champion-disclosure">开发期纯股 <span class="mono">11.07% &lt; 13.22%</span></p>
+  </header>
+  <div class="champion-toolbar">
+    <div class="champion-controls">
+      <div class="champion-costs" id="championCosts" role="group" aria-label="冠军快照成本">
+        <button type="button" data-champion-cost="1" aria-pressed="true">1× 真实成本</button>
+        <button type="button" data-champion-cost="2" aria-pressed="false">2× 双倍压力</button>
       </div>
-      <nav>
-        <a href="#lab" class="active">研究</a>
-        <a href="#watch">盯盘</a>
-        <a href="#portfolio">持仓</a>
-        <a href="#result">回测</a>
-        <a href="#kline">K线</a>
-      </nav>
-      <div class="rail-note">
-        <b>本地数据</b>
-        <em id="health">检查中</em>
-      </div>
-    </aside>
-
-    <main>
-      <section class="mast">
-        <div>
-          <h1>策略回测工作台</h1>
-          <p>搜索股票，选择日期与策略，查看收益、回撤、交易明细和历史 K 线。</p>
-        </div>
-        <button id="refreshSymbols" title="刷新本地数据">刷新</button>
-      </section>
-
-      <section id="lab" class="workspace">
-        <div class="panel stock-panel">
-          <header>
-            <h2>股票池</h2>
-            <span id="localCount" class="pill">0</span>
-          </header>
-          <div class="searchbox">
-            <input id="stockSearch" placeholder="输入中文名或代码，例如 平安银行 / 000001" />
-            <button id="clearSelected" title="清空选择">清空</button>
-          </div>
-          <div id="searchResults" class="search-results"></div>
-          <div class="selected-title">已选股票</div>
-          <div id="selectedStocks" class="chips"></div>
-        </div>
-
-        <div class="panel config-panel">
-          <header>
-            <h2>回测配置</h2>
-            <span class="pill accent">T+1 / T+2</span>
-          </header>
-          <div class="form-grid">
-            <label>
+      <select id="championComparison" aria-label="对照模式">
+        <option value="three_asset_baseline">对比原默认三等分</option>
+        <option value="pure_stock_champion">对比新版纯 A 股</option>
+        <option value="">仅看冠军</option>
+      </select>
+    </div>
+    <div class="champion-actions">
+      <button type="button" class="primary" id="championOpenReport">查看完整报告 ↗</button>
+      <button type="button" id="championOpenParams">参数设置 ↗</button>
+      <button type="button" id="championExport">导出快照报告 ↓</button>
+    </div>
+  </div>
+  <div class="metrics champion-kpis" id="championKpis" aria-live="polite"></div>
+  <section class="champion-allocation" aria-labelledby="championAllocationTitle">
+    <h3 id="championAllocationTitle">95% 三等分 + 5% 现金底仓</h3>
+    <div class="champion-allocation-bar" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <ul class="champion-allocation-labels">
+      <li><b class="mono">1/3</b> · A 股 46 维 5 种子装袋</li>
+      <li><b class="mono">1/3</b> · 黄金 ETF 518880</li>
+      <li><b class="mono">1/3</b> · 纳指 ETF 513100</li>
+      <li><b class="mono">5%</b> · 现金底仓</li>
+    </ul>
+    <p class="champion-rules">±2 个百分点再平衡带 · 10 万元整手标准口径 · 佣金万三 / 卖出印花税千一（股票与 ETF 均扣）/ 双边滑点千一 · T+1 / 100 股 / 0.5% 容量</p>
+  </section>
+  <div class="champion-legend" aria-label="图例">
+    <span>三等分冠军</span><span id="championComparisonLegend" hidden></span>
+  </div>
+  <div class="champion-chart-grid">
+    <figure class="champion-chart-panel">
+      <figcaption><h3 id="championEquityTitle">净值曲线</h3><p id="championEquityCaption"></p></figcaption>
+      <div class="chart champion-chart" id="championEquityChart" role="img" aria-labelledby="championEquityTitle championEquityCaption"></div>
+    </figure>
+    <figure class="champion-chart-panel">
+      <figcaption><h3 id="championDrawdownTitle">水下回撤</h3><p id="championDrawdownCaption"></p></figcaption>
+      <div class="chart champion-chart" id="championDrawdownChart" role="img" aria-labelledby="championDrawdownTitle championDrawdownCaption"></div>
+    </figure>
+  </div>
+  <h3 id="championYearlyTitle">2018–2025 逐年收益率与最大回撤</h3>
+  <p class="champion-yearly-note">20 起点逐年中位收益与最差最大回撤 · 点击上方「查看完整报告」查看单起点净值与成交明细</p>
+  <div class="table-wrap champion-yearly-wrap">
+    <table id="championYearlyTable" class="champion-yearly-table" aria-labelledby="championYearlyTitle" data-comparison="three_asset_baseline">
+      <thead><tr>
+        <th scope="col">年份</th><th scope="col">三等分冠军年收益</th><th scope="col">三等分冠军最大回撤</th>
+        <th scope="col" class="champion-baseline">原默认三等分年收益</th>
+        <th scope="col" class="champion-stock">新版纯 A 股年收益</th>
+        <th scope="col" class="champion-baseline" title="冠军与原默认三等分年收益的百分点差">较原默认超额</th>
+      </tr></thead>
+      <tbody id="championYearlyRows"></tbody>
+    </table>
+  </div>
+</section>
+<section class="panel overview-hero"><header><div><div class="eyebrow">SIGNAL RADAR / 信号雷达</div><h2>交易机会，尽在一眼之间。</h2><p id="overviewAsOf">等待实时信号 · 不代表当前市场状态</p></div><a class="button primary" href="#watch">查看实时信号 ↗</a></header><div class="radar-heading"><span>信号分布</span><span class="mono" id="radarTotal">— EVENTS</span></div><div class="battle-bar" id="battleBar"><span class="bar-empty"></span></div><div class="battle-legend" id="battleLegend"></div><footer><span>信号仅用于辅助观察，请结合成交条件判断。</span><span class="mono">T / T+1 / T+2</span></footer></section><div class="overview-grid"><section class="panel"><header><div><div class="eyebrow">LIVE FEED</div><h2>信号流</h2></div><a href="#watch">全部信号 ↗</a></header><div class="feed-list" id="overviewSignals"><div class="empty">尚未收到信号。<a href="#watch">前往盯盘查看</a></div></div></section><section class="panel"><header><div><div class="eyebrow">PORTFOLIO PULSE</div><h2>持仓变化</h2></div><a href="#portfolio">管理持仓 ↗</a></header><div class="feed-list" id="overviewPositions"><div class="empty">尚未加载持仓。</div></div></section></div><div class="overview-foot"><span class="status-dot"></span> 本地数据工作空间 <span>数据时间以各面板为准</span></div></section><section class="view workspace" id="lab">
+<div class="panel stock-panel">
+<header>
+<h2>股票池</h2>
+<span class="pill" id="localCount">加载中</span>
+</header>
+<div class="searchbox">
+<input aria-label="输入中文名或代码，例如 平安银行 / 000001" id="stockSearch" placeholder="输入中文名或代码，例如 平安银行 / 000001" type="text"/>
+<button id="clearSelected" title="清空选择">清空</button>
+</div>
+<div class="search-results" id="searchResults"></div>
+<div class="selected-title">已选股票</div>
+<div class="chips" id="selectedStocks"></div>
+</div>
+<section class="panel research-results"><header><div><div class="eyebrow">STRATEGY LAB</div><h2>策略扫描</h2><p>选定股票池与参数，查看符合策略的历史信号。</p></div><div class="watch-actions"><label class="scan-scope"><span>扫描范围</span><select id="scanScope"><option value="all">全部本地股票</option><option value="selected">已选股票</option></select></label><button data-open="paramsDrawer" id="paramsOpen">参数 · 4 组 <span id="activeParamCount"></span></button><button class="secondary" id="scanBtn">查找符合策略股票</button></div></header><div class="research-context"><span id="researchConfigSummary">参数从策略配置加载</span></div><div class="data-quality" id="scanDataQuality" role="status">当前分歧流2扫描不使用换手率筛选；历史 ST 资料尚未核对。</div><div class="signal-box">
+<div class="signal-summary" id="signalSummary">选择策略和日期后，可以扫描当前策略触发的股票。</div>
+<div class="table-wrap signal-table">
+<table>
+<thead>
+<tr>
+<th>触发日</th>
+<th>代码</th>
+<th>名称</th>
+<th>T日涨幅</th>
+<th>T+1涨幅</th>
+<th>介入价</th>
+<th>交易价值</th>
+<th>原因</th>
+</tr>
+</thead>
+<tbody id="signalRows"></tbody>
+</table>
+</div>
+</div></section></section>
+<section class="panel view" id="watch">
+<header>
+<div>
+<h2>实时盯盘</h2>
+<p id="watchSubtitle">刷新最近交易日实时快照，找出当天符合分歧战法介入条件的股票。</p>
+</div>
+<div class="watch-actions">
+<span class="pill" id="watchMeta">未刷新</span><span class="stale-label" hidden="" id="watchStale"></span>
+<label class="inline-check compact" title="盘中自动刷新实时信号引擎">
+<input checked="" id="watchAutoRefresh" type="checkbox"/>
+<span>自动刷新</span>
+</label>
+<select aria-label="刷新间隔" class="small-select" id="watchInterval" title="刷新间隔">
+<option selected="" value="1">1秒</option>
+<option value="5">5秒</option>
+<option value="10">10秒</option>
+<option value="30">30秒</option>
+</select>
+<button class="primary" id="watchRefresh">刷新盯盘</button>
+</div>
+</header>
+<div class="watch-summary" id="watchSummary" role="status">
+          使用当前分歧战法参数，支持按全部、创业板、科创板、主板及其他分别盯盘。
+        </div><div class="inline-error" hidden="" id="watchError" role="alert"><span aria-hidden="true">!</span><span id="watchErrorText"></span><button data-retry="watch">重试</button></div><div class="watch-cards" id="watchCards"></div>
+<div class="table-wrap watch-table">
+<table class="watch-main-table"><colgroup><col style="width:68px"/><col/><col style="width:80px"/><col style="width:90px"/><col style="width:108px"/><col style="width:84px"/><col style="width:64px"/><col style="width:72px"/></colgroup><thead><tr><th scope="col">状态</th><th scope="col">代码 / 名称</th><th scope="col">现价</th><th scope="col">涨跌</th><th scope="col">买入区间</th><th scope="col">突破 / 尾盘价</th><th scope="col">盈亏概率</th><th scope="col">时间</th></tr></thead><tbody id="watchRows"></tbody></table>
+</div>
+</section>
+<section class="panel view" id="portfolio">
+<header>
+<div>
+<h2>持仓票</h2>
+<p id="positionSubtitle">展示实时盯盘和手工登记的持仓、收益以及清仓记录。</p>
+</div>
+<div class="watch-actions">
+<span class="pill" id="positionMeta">未刷新</span><span class="stale-label" hidden="" id="positionStale"></span>
+<button class="primary" id="positionRefresh">刷新持仓</button>
+</div>
+</header>
+<div aria-label="持仓记录" class="portfolio-tabs" role="tablist"><button aria-controls="currentPositions" aria-selected="true" data-portfolio-tab="current" id="tab-current" role="tab">当前持仓</button><button aria-controls="positionHistory" aria-selected="false" data-portfolio-tab="history" id="tab-history" role="tab" tabindex="-1">清仓历史</button><button aria-controls="positionForm" aria-expanded="false" class="manual-toggle" data-toggle-manual="">＋ 登记持仓</button></div><div class="portfolio-summary" id="positionSummary"></div><details class="extra-metrics"><summary>资金明细</summary><div class="metrics" id="positionExtraMetrics"></div></details><div class="inline-error" hidden="" id="positionError" role="alert"><span aria-hidden="true">!</span><span id="positionErrorText"></span><button data-retry="positions">重试</button></div>
+<div class="position-form" hidden="" id="positionForm">
+<input aria-label="代码，如 000001 或 000001.SZ" id="positionSymbol" placeholder="代码，如 000001 或 000001.SZ" type="text"/>
+<input aria-label="名称，可空" id="positionName" placeholder="名称，可空" type="text"/>
+<input aria-label="买入价" id="positionEntryPrice" placeholder="买入价" step="0.001" type="number"/>
+<input aria-label="数量，可空" id="positionQuantity" placeholder="数量，可空" step="1" type="number"/>
+<input aria-label="买入金额，可空" id="positionAmount" placeholder="买入金额，可空" step="0.01" type="number"/>
+<button class="secondary" id="positionAdd">登记持仓</button>
+<div class="inline-error" hidden="" id="positionFormError" role="alert"><span aria-hidden="true">!</span><span id="positionFormErrorText"></span></div></div>
+<div aria-labelledby="tab-current" class="table-wrap watch-table" id="currentPositions" role="tabpanel">
+<table>
+<thead><tr><th scope="col">股票</th><th scope="col">买入 / 现价</th><th scope="col">数量 / 市值</th><th scope="col">收益 / 收益率</th><th scope="col">买入日 / 来源</th><th scope="col">操作</th></tr></thead>
+<tbody id="positionRows"></tbody>
+</table>
+</div>
+<div aria-labelledby="tab-history" class="table-wrap" hidden="" id="positionHistory" role="tabpanel">
+<table>
+<thead>
+<tr>
+<th>代码</th>
+<th>名称</th>
+<th>买入日</th>
+<th>买入价</th>
+<th>清仓日</th>
+<th>清仓价</th>
+<th>数量</th>
+<th>买入金额</th>
+<th>清仓金额</th>
+<th>收益</th>
+<th>收益率</th>
+<th>原因</th>
+</tr>
+</thead>
+<tbody id="closedPositionRows"></tbody>
+</table>
+</div>
+</section>
+<section class="panel view" id="result">
+<header>
+<div>
+<h2>回测结果</h2>
+<p id="resultSubtitle">等待运行。</p>
+<span class="champion-badge champion-audited" id="championResultAudit" hidden>已通过审计</span>
+</div>
+<button disabled="" id="exportReport">导出报告 ↓</button><span class="pill" id="backtestId">未运行</span>
+</header>
+<div class="metrics" id="metrics"><div class="empty">尚无回测结果。<button data-open="paramsDrawer">配置并运行回测</button></div></div><details class="extra-metrics"><summary>全部指标</summary><div class="metrics" id="extraMetrics"></div></details>
+<div class="chart-grid">
+<div class="chart" id="equityChart"></div>
+<div class="chart" id="drawdownChart"></div>
+</div>
+<div class="split">
+<div>
+<h3>交易明细</h3>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>日期</th>
+<th>代码</th>
+<th>名称</th>
+<th>方向</th>
+<th>数量</th>
+<th>价格</th>
+<th>原因</th>
+<th>盈亏</th>
+<th>价格涨跌</th>
+<th>扣费收益</th>
+</tr>
+</thead>
+<tbody id="tradeRows"></tbody>
+</table>
+</div>
+</div>
+<div>
+<h3>月度收益</h3>
+<div class="small-chart" id="monthlyChart"></div>
+</div>
+</div>
+<section class="champion-result-extras" id="championResultExtras" aria-label="冠军回测明细" hidden>
+  <div>
+    <h3 id="championResultYearlyTitle">逐年收益与最大回撤</h3>
+    <div class="table-wrap champion-yearly-wrap">
+      <table class="champion-yearly-table" aria-labelledby="championResultYearlyTitle">
+        <thead><tr><th scope="col">年份</th><th scope="col">年收益</th><th scope="col">最大回撤</th></tr></thead>
+        <tbody id="championResultYearlyRows"></tbody>
+      </table>
+    </div>
+  </div>
+  <figure class="champion-chart-panel" id="championPhasePanel" hidden>
+    <figcaption>
+      <h3 id="championPhaseTitle">20 个入场起点稳健性分布</h3>
+      <p id="championPhaseCaption"></p>
+      <div class="champion-phase-key"><span class="gain">年化收益</span><span class="loss">最大回撤</span></div>
+    </figcaption>
+    <div class="chart champion-chart" id="championPhaseChart" role="img" aria-labelledby="championPhaseTitle championPhaseCaption"></div>
+  </figure>
+</section>
+</section>
+</main>
+<script defer="" src="/chart-theme.js"></script><script defer="" src="/render.js"></script><script defer src="/champion.js"></script><script defer="" src="/app.js"></script>
+<div aria-labelledby="paramsTitle" aria-modal="true" class="drawer params-drawer" hidden="" id="paramsDrawer" role="dialog"><header class="drawer-head"><div><div class="eyebrow">BACKTEST CONFIGURATION</div><h2 id="paramsTitle">回测参数</h2></div><button aria-label="关闭参数" class="icon-button" data-close-drawer="">×</button></header><div class="drawer-body"><section class="param-group"><button aria-controls="group-base" aria-expanded="true" class="group-toggle">基础区间<span class="group-count">04</span><span aria-hidden="true" class="chevron">⌄</span></button><div class="group-content" id="group-base"><div class="form-grid"><label>
               开始时间
-              <input id="startDate" type="date" value="2024-01-01" />
-            </label>
-            <label>
+              <input id="startDate" type="date" value="2024-01-01"/>
+</label><label>
               结束时间
-              <input id="endDate" type="date" value="2024-12-31" />
-            </label>
-            <label>
+              <input id="endDate" type="date" value="2024-12-31"/>
+</label><label>
               初始资金
-              <input id="initialCash" type="number" value="1000000" />
-            </label>
-            <label>
+              <input id="initialCash" type="number" value="1000000"/>
+</label><label>
               策略
               <select id="strategyName"></select>
-            </label>
-            <label class="param-field divergence-param hidden">
+</label></div></div></section><section class="param-group"><button aria-controls="group-strategy" aria-expanded="true" class="group-toggle">策略参数<span class="group-count">26</span><span aria-hidden="true" class="chevron">⌄</span></button><div class="group-content" id="group-strategy"><div class="form-grid"><label class="param-field divergence-param hidden">
               分歧参数预设
               <select id="divergencePreset"></select>
-            </label>
-            <label>
-              手续费
-              <input id="commissionRate" type="number" value="0.0003" step="0.0001" />
-            </label>
-            <label>
-              滑点
-              <input id="slippageRate" type="number" value="0.001" step="0.0001" />
-            </label>
-            <label>
-              印花税
-              <input id="stampTaxRate" type="number" value="0.001" step="0.0001" />
-            </label>
-            <label class="param-field ma-param">
+</label><label class="param-field ma-param">
               短均线
-              <input id="shortWindow" type="number" value="5" />
-            </label>
-            <label class="param-field ma-param">
+              <input id="shortWindow" type="number" value="5"/>
+</label><label class="param-field ma-param">
               长均线
-              <input id="longWindow" type="number" value="20" />
-            </label>
-            <label class="param-field momentum-param hidden">
+              <input id="longWindow" type="number" value="20"/>
+</label><label class="param-field momentum-param hidden">
               动量窗口
-              <input id="lookback" type="number" value="60" />
-            </label>
-            <label class="param-field momentum-param hidden">
+              <input id="lookback" type="number" value="60"/>
+</label><label class="param-field momentum-param hidden">
               Top K
-              <input id="topK" type="number" value="3" />
-            </label>
-            <label class="param-field short-param hidden">
-              最大持仓数
-              <input id="maxPositions" type="number" value="3" />
-            </label>
-            <label class="param-field short-param hidden">
-              持有天数
-              <input id="holdDays" type="number" value="3" min="1" />
-            </label>
-            <label class="param-field short-param hidden">
-              止损
-              <input id="stopLoss" type="number" value="-0.03" step="0.01" />
-            </label>
-            <label class="param-field divergence-param hidden">
+              <input id="topK" type="number" value="3"/>
+</label><label class="param-field divergence-param hidden">
               T+2 高开下限(%)
-              <input id="entryMinOpenGapPctChg" type="number" value="1" step="0.1" />
-            </label>
-            <label class="param-field divergence-param hidden">
+              <input id="entryMinOpenGapPctChg" step="0.1" type="number" value="1"/>
+</label><label class="param-field divergence-param hidden">
               T+2 高开上限(%)
-              <input id="entryMaxOpenGapPctChg" type="number" value="5" step="0.1" />
-            </label>
-            <label class="param-field divergence-param hidden">
+              <input id="entryMaxOpenGapPctChg" step="0.1" type="number" value="5"/>
+</label><label class="param-field divergence-param hidden">
               T+2 最高较开盘(%)
-              <input id="entryMinHighFromOpenPctChg" type="number" value="4" step="0.1" />
-            </label>
-            <label class="param-field divergence-param hidden">
+              <input id="entryMinHighFromOpenPctChg" step="0.1" type="number" value="4"/>
+</label><label class="param-field divergence-param hidden">
               T+1 量能上限(倍)
-              <input id="day2MaxVolumeRatio" type="number" value="1.8" step="0.05" />
-            </label>
-            <label class="param-field divergence-param hidden">
+              <input id="day2MaxVolumeRatio" step="0.05" type="number" value="1.8"/>
+</label><label class="param-field divergence-param hidden">
               T+1 收盘位置下限
-              <input id="day2MinClosePosition" type="number" value="0.45" step="0.05" />
-            </label>
-            <label class="param-field divergence-param hidden">
+              <input id="day2MinClosePosition" step="0.05" type="number" value="0.45"/>
+</label><label class="param-field divergence-param hidden">
               T+1 上影线上限
-              <input id="day2MaxUpperShadow" type="number" value="0.06" step="0.005" />
-            </label>
-            <label class="param-field divergence-param hidden">
+              <input id="day2MaxUpperShadow" step="0.005" type="number" value="0.06"/>
+</label><label class="param-field divergence-param hidden">
               T+1 收盘不破T日比例
-              <input id="day2MinCloseVsDay1Close" type="number" value="0.97" step="0.005" />
-            </label>
-            <label class="param-field flow-param hidden">
+              <input id="day2MinCloseVsDay1Close" step="0.005" type="number" value="0.97"/>
+</label><label class="param-field flow-param hidden">
               Day2 最高涨幅上限(%)
-              <input id="flowDay2HighLimit" type="number" value="8" step="0.1" />
-            </label>
-            <label class="param-field flow-param hidden">
+              <input id="flowDay2HighLimit" step="0.1" type="number" value="8"/>
+</label><label class="param-field flow-param hidden">
               Day2 最低跌幅下限(%)
-              <input id="flowDay2LowLimit" type="number" value="-3" step="0.1" />
-            </label>
-            <label class="param-field flow-param hidden">
+              <input id="flowDay2LowLimit" step="0.1" type="number" value="-3"/>
+</label><label class="param-field flow-param hidden">
               Day2 量能上限(倍)
-              <input id="flowDay2VolumeRatio" type="number" value="2" step="0.1" />
-            </label>
-            <label class="param-field flow-param hidden">
+              <input id="flowDay2VolumeRatio" step="0.1" type="number" value="2"/>
+</label><label class="param-field flow-param hidden">
               涨停前最长横盘天数
-              <input id="flowSidewaysDays" type="number" value="22" />
-            </label>
-            <label class="param-field flow-param hidden">
+              <input id="flowSidewaysDays" type="number" value="22"/>
+</label><label class="param-field flow-param hidden">
               回调均线
-              <input id="flowPullbackMa" type="number" value="5" />
-            </label>
-            <label class="param-field flow-param hidden">
+              <input id="flowPullbackMa" type="number" value="5"/>
+</label><label class="param-field flow-param hidden">
               接近均线幅度(%)
-              <input id="flowPullbackNear" type="number" value="1" step="0.1" />
-            </label>
-            <label class="param-field flow-param hidden">
+              <input id="flowPullbackNear" step="0.1" type="number" value="1"/>
+</label><label class="param-field flow-param hidden">
               最多等待天数
-              <input id="flowMaxWaitDays" type="number" value="8" />
-            </label>
-            <label class="param-field gap-t-param hidden">
+              <input id="flowMaxWaitDays" type="number" value="8"/>
+</label><label class="param-field gap-t-param hidden">
               支撑均线
-              <input id="gapSupportWindow" type="number" value="5" />
-            </label>
-            <label class="param-field gap-t-param hidden">
+              <input id="gapSupportWindow" type="number" value="5"/>
+</label><label class="param-field gap-t-param hidden">
               支撑区上方(%)
-              <input id="gapSupportNear" type="number" value="1" step="0.1" />
-            </label>
-            <label class="param-field gap-t-param hidden">
+              <input id="gapSupportNear" step="0.1" type="number" value="1"/>
+</label><label class="param-field gap-t-param hidden">
               脱离支撑确认(%)
-              <input id="gapSupportConfirm" type="number" value="1" step="0.1" />
-            </label>
-            <label class="param-field gap-t-param hidden">
+              <input id="gapSupportConfirm" step="0.1" type="number" value="1"/>
+</label><label class="param-field gap-t-param hidden">
               长下影过滤(倍)
-              <input id="gapLongLowerRatio" type="number" value="3" step="0.1" />
-            </label>
-            <label class="param-field gap-t-param hidden">
+              <input id="gapLongLowerRatio" step="0.1" type="number" value="3"/>
+</label><label class="param-field gap-t-param hidden">
               高位观察窗口
-              <input id="gapHighLookback" type="number" value="20" />
-            </label>
-            <label class="param-field gap-t-param hidden">
+              <input id="gapHighLookback" type="number" value="20"/>
+</label><label class="param-field gap-t-param hidden">
               长上影卖出
-              <input id="gapUpperShadowSell" type="number" value="0.08" step="0.01" />
-            </label>
-            <label class="param-field gap-t-param hidden">
+              <input id="gapUpperShadowSell" step="0.01" type="number" value="0.08"/>
+</label><label class="param-field gap-t-param hidden">
               放量卖出倍数
-              <input id="gapVolumeSellRatio" type="number" value="1.8" step="0.1" />
-            </label>
-          </div>
-          <div class="action-row">
-            <label class="inline-check" title="使用本地库里当前日期范围内有行情的全部非 ST 股票">
-              <input id="allLocalStocks" type="checkbox" />
-              <span>全部本地股票</span>
-            </label>
-            <label class="inline-check" title="全市场回算、扫描和盯盘使用的股票池">
-              <span>股票池</span>
-              <select id="marketUniverse">
-                <option value="all">全部</option>
-                <option value="chinext">创业板</option>
-                <option value="star">科创板</option>
-                <option value="main">主板及其他</option>
-              </select>
-            </label>
-            <button id="runBtn" class="primary">运行回测</button>
-            <button id="runAllBtn" class="secondary">全市场回算</button>
-            <button id="scanBtn" class="secondary">查找符合策略股票</button>
-            <span id="runStatus"></span>
-          </div>
-          <div class="signal-box">
-            <div id="signalSummary" class="signal-summary">选择策略和日期后，可以扫描当前策略触发的股票。</div>
-            <div class="table-wrap signal-table">
-              <table>
-                <thead>
-                  <tr>
-                    <th>触发日</th>
-                    <th>代码</th>
-                    <th>名称</th>
-                    <th>T日涨幅</th>
-                    <th>T+1涨幅</th>
-                    <th>介入价</th>
-                    <th>交易价值</th>
-                    <th>原因</th>
-                  </tr>
-                </thead>
-                <tbody id="signalRows"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="watch" class="panel">
-        <header>
-          <div>
-            <h2>实时盯盘</h2>
-            <p id="watchSubtitle">刷新最近交易日实时快照，找出当天符合分歧战法介入条件的股票。</p>
-          </div>
-          <div class="watch-actions">
-            <span id="watchMeta" class="pill">未刷新</span>
-            <label class="inline-check compact" title="盘中自动刷新实时信号引擎">
-              <input id="watchAutoRefresh" type="checkbox" checked />
-              <span>自动刷新</span>
-            </label>
-            <select id="watchInterval" class="small-select" title="刷新间隔">
-              <option value="1" selected>1秒</option>
-              <option value="5">5秒</option>
-              <option value="10">10秒</option>
-              <option value="30">30秒</option>
-            </select>
-            <button id="watchRefresh" class="primary">刷新盯盘</button>
-          </div>
-        </header>
-        <div id="watchSummary" class="watch-summary">
-          使用当前分歧战法参数，支持按全部、创业板、科创板、主板及其他分别盯盘。
-        </div>
-        <div class="table-wrap watch-table">
-          <table>
-            <thead>
-              <tr>
-                <th>行情时间</th>
-                <th>状态</th>
-                <th>代码</th>
-                <th>名称</th>
-                <th>现价</th>
-                <th>涨跌幅</th>
-                <th>今日开盘</th>
-                <th>开盘要求</th>
-                <th>盘中触发价</th>
-                <th>T+1最低涨跌</th>
-                <th>T+1最高涨跌</th>
-                <th>T日</th>
-                <th>T日涨幅</th>
-                <th>T+1</th>
-                <th>T+1涨幅</th>
-                <th>建议买入价</th>
-                <th>交易价值</th>
-                <th>说明</th>
-              </tr>
-            </thead>
-            <tbody id="watchRows"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section id="portfolio" class="panel">
-        <header>
-          <div>
-            <h2>持仓票</h2>
-            <p id="positionSubtitle">展示实时盯盘和手工登记的持仓、收益以及清仓记录。</p>
-          </div>
-          <div class="watch-actions">
-            <span id="positionMeta" class="pill">未刷新</span>
-            <button id="positionRefresh" class="primary">刷新持仓</button>
-          </div>
-        </header>
-        <div id="positionSummary" class="portfolio-summary"></div>
-        <div class="position-form">
-          <input id="positionSymbol" placeholder="代码，如 000001 或 000001.SZ" />
-          <input id="positionName" placeholder="名称，可空" />
-          <input id="positionEntryPrice" type="number" step="0.001" placeholder="买入价" />
-          <input id="positionQuantity" type="number" step="1" placeholder="数量，可空" />
-          <input id="positionAmount" type="number" step="0.01" placeholder="买入金额，可空" />
-          <button id="positionAdd" class="secondary">登记持仓</button>
-        </div>
-        <h3>当前持仓</h3>
-        <div class="table-wrap watch-table">
-          <table>
-            <thead>
-              <tr>
-                <th>代码</th>
-                <th>名称</th>
-                <th>买入日</th>
-                <th>买入价</th>
-                <th>数量</th>
-                <th>买入金额</th>
-                <th>现价</th>
-                <th>市值</th>
-                <th>收益</th>
-                <th>收益率</th>
-                <th>来源</th>
-                <th>行情时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="positionRows"></tbody>
-          </table>
-        </div>
-        <h3>清仓股票</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>代码</th>
-                <th>名称</th>
-                <th>买入日</th>
-                <th>买入价</th>
-                <th>清仓日</th>
-                <th>清仓价</th>
-                <th>数量</th>
-                <th>买入金额</th>
-                <th>清仓金额</th>
-                <th>收益</th>
-                <th>收益率</th>
-                <th>原因</th>
-              </tr>
-            </thead>
-            <tbody id="closedPositionRows"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section id="result" class="panel">
-        <header>
-          <div>
-            <h2>回测结果</h2>
-            <p id="resultSubtitle">等待运行。</p>
-          </div>
-          <span id="backtestId" class="pill">未运行</span>
-        </header>
-        <div id="metrics" class="metrics"></div>
-        <div class="chart-grid">
-          <div id="equityChart" class="chart"></div>
-          <div id="drawdownChart" class="chart"></div>
-        </div>
-        <div class="split">
-          <div>
-            <h3>交易明细</h3>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>日期</th>
-                    <th>代码</th>
-                    <th>名称</th>
-                    <th>方向</th>
-                    <th>数量</th>
-                    <th>价格</th>
-                    <th>原因</th>
-                    <th>盈亏</th>
-                    <th>价格涨跌</th>
-                    <th>扣费收益</th>
-                  </tr>
-                </thead>
-                <tbody id="tradeRows"></tbody>
-              </table>
-            </div>
-          </div>
-          <div>
-            <h3>月度收益</h3>
-            <div id="monthlyChart" class="small-chart"></div>
-          </div>
-        </div>
-      </section>
-
-      <section id="kline" class="panel">
-        <header>
-          <div>
-            <h2>历史 K 线</h2>
-            <p id="klineSubtitle">选择股票后自动加载。</p>
-          </div>
-          <select id="klinePeriod">
-            <option value="minute" selected>分时</option>
-            <option value="daily">日线</option>
-          </select>
-          <select id="klineSymbol"></select>
-        </header>
-        <div id="klineChart" class="kline-chart"></div>
-      </section>
-
-    </main>
-
-    <script src="/app.js"></script>
-  </body>
+              <input id="gapVolumeSellRatio" step="0.1" type="number" value="1.8"/>
+</label>
+<label class="param-field champion-param hidden" id="championAllocationField">
+  配置模式
+  <select id="championAllocationMode"><option value="equal_95">95% 三等分</option><option value="custom">自定义权重</option></select>
+</label>
+<label class="param-field champion-param hidden">
+  再平衡偏离阈值 (%)
+  <input id="championRebalanceBand" type="number" value="2.0" min="0" max="50" step="any" required>
+</label>
+<label class="param-field champion-param hidden">
+  成本倍数
+  <select id="championCostMultiplier"><option value="1">1× 真实成本</option><option value="2">2× 双倍压力</option></select>
+</label>
+<label class="param-field champion-param hidden">
+  入场起点偏移
+  <input id="championPhaseOffset" type="number" value="0" min="0" max="19" step="1" required>
+</label>
+<label class="param-field champion-param hidden">
+  A 股权重 (%)
+  <input id="championStockWeight" type="number" value="31.67" min="0" max="100" step="0.01" aria-describedby="championWeightTotal" required disabled>
+</label>
+<label class="param-field champion-param hidden">
+  黄金 ETF 权重 (%)
+  <input id="championGoldWeight" type="number" value="31.67" min="0" max="100" step="0.01" aria-describedby="championWeightTotal" required disabled>
+</label>
+<label class="param-field champion-param hidden">
+  纳指 ETF 权重 (%)
+  <input id="championNasdaqWeight" type="number" value="31.66" min="0" max="100" step="0.01" aria-describedby="championWeightTotal" required disabled>
+</label>
+<label class="param-field champion-param hidden">
+  现金权重 (%)
+  <input id="championCashWeight" type="number" value="5.00" min="0" max="100" step="0.01" aria-describedby="championWeightTotal" required disabled>
+</label>
+<p class="champion-param champion-param-note hidden" id="championWeightTotal" role="status"></p>
+<p class="champion-param champion-param-note hidden" id="championReplayMode" role="status">回放模式 · 等待服务提供引擎状态。</p>
+</div></div></section><section class="param-group champion-legacy"><button aria-controls="group-cost" aria-expanded="false" class="group-toggle">交易成本<span class="group-count">03</span><span aria-hidden="true" class="chevron">⌄</span></button><div class="group-content" hidden="" id="group-cost"><div class="form-grid"><label>
+              手续费
+              <input id="commissionRate" step="0.0001" type="number" value="0.0003"/>
+</label><label>
+              滑点
+              <input id="slippageRate" step="0.0001" type="number" value="0.001"/>
+</label><label>
+              印花税
+              <input id="stampTaxRate" step="0.0001" type="number" value="0.001"/>
+</label></div></div></section><section class="param-group champion-legacy"><button aria-controls="group-risk" aria-expanded="false" class="group-toggle">高级风控<span class="group-count">03</span><span aria-hidden="true" class="chevron">⌄</span></button><div class="group-content" hidden="" id="group-risk"><div class="form-grid"><label class="param-field short-param hidden">
+              最大持仓数
+              <input id="maxPositions" type="number" value="3"/>
+</label><label class="param-field short-param hidden">
+              持有天数
+              <input id="holdDays" min="1" type="number" value="3"/>
+</label><label class="param-field short-param hidden">
+              止损
+              <input id="stopLoss" step="0.01" type="number" value="-0.03"/>
+</label><label class="inline-check" title="使用本地库里当前日期范围内有行情的全部非 ST 股票">
+<input id="allLocalStocks" type="checkbox"/>
+<span>全部本地股票</span>
+</label><label class="inline-check" title="全市场回算、扫描和盯盘使用的股票池">
+<span>股票池</span>
+<select id="marketUniverse">
+<option value="all">全部</option>
+<option value="chinext">创业板</option>
+<option value="star">科创板</option>
+<option value="main">主板及其他</option>
+</select>
+</label><button class="secondary" id="runAllBtn">全市场回算</button></div></div></section></div><footer class="drawer-footer"><span class="dirty-pill" hidden="" id="configDirty">配置已变更 · 未运行</span><div class="inline-error" hidden="" id="runError" role="alert"><span aria-hidden="true">!</span><span id="runErrorText"></span><button id="retryBacktest">重试</button></div><div class="action-row"><button class="primary" id="runBtn">运行回测</button><span id="runStatus"></span></div></footer></div><section aria-labelledby="klineTitle" aria-modal="true" class="drawer kline-drawer" hidden="" id="kline" role="dialog">
+<header class="drawer-head">
+<div>
+<h2 id="klineTitle">行情图表</h2>
+<p id="klineSubtitle">选择股票后自动加载。</p>
+</div>
+<select aria-label="klinePeriod" id="klinePeriod">
+<option value="minute">分时</option>
+<option selected="" value="daily">日线</option>
+</select>
+<select aria-label="klineSymbol" id="klineSymbol"></select>
+<button aria-label="关闭行情" class="icon-button" data-close-drawer="">×</button></header>
+<div class="kline-dates" aria-label="图表日期">
+<label id="klineStartLabel">开始日期<input type="date" id="klineStartDate"></label>
+<label id="klineEndLabel">结束日期<input type="date" id="klineEndDate"></label>
+<label id="klineMinuteLabel" hidden>分时日期<input type="date" id="klineMinuteDate"></label>
+<span class="kline-date-hint" id="klineDateHint">图表日期独立于策略扫描</span>
+</div>
+<div class="inline-error" hidden="" id="klineError" role="alert"><span aria-hidden="true">!</span><span id="klineErrorText"></span><button data-retry="kline">重试</button></div><span class="stale-label" hidden="" id="klineStale"></span><div class="kline-chart" id="klineChart"></div>
+</section><div class="drawer-backdrop" hidden="" id="drawerBackdrop"></div><section aria-labelledby="detailTitle" aria-modal="true" class="drawer detail-drawer" hidden="" id="detailDrawer" role="dialog"><header class="drawer-head"><div><div class="eyebrow">SIGNAL INSPECTOR</div><h2 id="detailTitle">信号详情</h2></div><button aria-label="关闭详情" class="icon-button" data-close-drawer="">×</button></header><div class="drawer-body" id="detailContent"></div><footer class="drawer-footer"><button class="primary" id="detailAdd">加入已选</button><button id="detailKline">看 K 线 ↗</button></footer></section></body>
 </html>

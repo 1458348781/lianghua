@@ -12,4 +12,7 @@ if (-not (Test-Path $Python)) {
 }
 
 Set-Location $Root
+if (-not $env:QUANT_MINUTE_ROOT -and (Test-Path -LiteralPath 'D:\BaiduNetdiskDownload\lianghua')) {
+  $env:QUANT_MINUTE_ROOT = 'D:\BaiduNetdiskDownload\lianghua'
+}
 & $Python .\start_platform.py --host 127.0.0.1 --port 8765

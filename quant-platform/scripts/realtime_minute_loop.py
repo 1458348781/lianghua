@@ -25,6 +25,9 @@ from download_minute_data import (  # noqa: E402
 )
 from download_missing_akshare_sina import fetch_daily as fetch_akshare_sina_daily  # noqa: E402
 from quant_platform.realtime import fetch_sina_minutes, fetch_sina_realtime  # noqa: E402
+from quant_platform import position_store
+from quant_platform.positions import auto_track_positions, next_position_amount, position_entry_amount, closed_realized_pnl, safe_float
+from quant_platform.execution import board_lot_size
 from quant_platform.data_sources import DailyBar, get_source, normalize_symbol  # noqa: E402
 from quant_platform.storage import MarketDatabase  # noqa: E402
 from quant_platform.strategy import DIVERGENCE_2024_2026_PARAMS, DivergenceStrategy  # noqa: E402
@@ -250,112 +253,6 @@ def run_once(args: argparse.Namespace, state: dict[str, Any] | None = None) -> N
     )
 
 
-def auto_track_positions(position_file: Path, rows: list[dict[str, Any]], initial_capital: float = INITIAL_CAPITAL) -> int:
-    payload = load_position_payload(position_file)
-    positions = payload.setdefault("positions", [])
-    max_positions = max(1, int(DEFAULT_PARAMS.get("max_positions", 4)))
-    existing = {
-        normalize_symbol(str(item.get("symbol") or ""))
-        for item in positions
-        if item.get("active", True) and item.get("symbol")
-    }
-    slots = max(0, max_positions - len(existing))
-    if slots <= 0:
-        return 0
-    added = 0
-    sorted_rows = sorted(
-        rows,
-        key=lambda item: (
-            str(item.get("trigger_time") or item.get("quote_time") or ""),
-            normalize_symbol(str(item.get("symbol") or "")),
-        ),
-    )
-    for row in sorted_rows:
-        if added >= slots:
-            break
-        symbol = normalize_symbol(str(row.get("symbol") or ""))
-        entry_price = float(row.get("entry_price") or 0)
-        if not symbol or symbol in existing or entry_price <= 0:
-            continue
-        amount = next_position_amount(payload, max_positions, initial_capital)
-        lot_size = board_lot_size(symbol)
-        quantity = int(amount / entry_price / lot_size) * lot_size
-        if amount <= 0 or quantity <= 0:
-            continue
-        amount = quantity * entry_price
-        positions.append(
-            {
-                "symbol": symbol,
-                "name": row.get("name") or "",
-                "entry_date": row.get("entry_date") or datetime.now().date().isoformat(),
-                "entry_price": round(entry_price, 4),
-                "quantity": quantity,
-                "lot_size": lot_size,
-                "amount": round(amount, 2),
-                "entry_amount": round(amount, 2),
-                "hold_days": int(row.get("hold_days") or DEFAULT_PARAMS.get("hold_days", 5)),
-                "partial_taken": False,
-                "partial2_taken": False,
-                "active": True,
-                "source": row.get("source") or "realtime_triggered",
-                "trigger_time": row.get("trigger_time") or "",
-                "created_at": datetime.now().isoformat(timespec="seconds"),
-                "updated_at": datetime.now().isoformat(timespec="seconds"),
-            }
-        )
-        existing.add(symbol)
-        added += 1
-    if added:
-        save_position_payload(position_file, payload)
-    return added
-
-
-def next_position_amount(payload: dict[str, Any], max_positions: int, initial_capital: float) -> float:
-    positions = payload.get("positions", [])
-    active_positions = [
-        item
-        for item in positions
-        if item.get("active", True) and item.get("symbol")
-    ]
-    active_count = len(active_positions)
-    remaining_slots = max(1, max_positions - active_count)
-    used_amount = sum(position_entry_amount(item) for item in active_positions)
-    realized_pnl = sum(closed_realized_pnl(item) for item in payload.get("closed_positions", []))
-    available_cash = max(0.0, float(initial_capital or INITIAL_CAPITAL) + realized_pnl - used_amount)
-    return available_cash / remaining_slots
-
-
-def position_entry_amount(position: dict[str, Any]) -> float:
-    amount = safe_float(position.get("entry_amount")) or safe_float(position.get("amount"))
-    if amount > 0:
-        return amount
-    quantity = safe_float(position.get("quantity"))
-    entry_price = safe_float(position.get("entry_price"))
-    return max(0.0, quantity * entry_price)
-
-
-def board_lot_size(symbol: str) -> int:
-    normalized = normalize_symbol(symbol)
-    code, exchange = normalized.split(".")
-    return 200 if exchange == "SZ" and code.startswith(("300", "301")) else 100
-
-
-def closed_realized_pnl(position: dict[str, Any]) -> float:
-    pnl = safe_float(position.get("realized_pnl"))
-    if pnl:
-        return pnl
-    exit_amount = safe_float(position.get("exit_amount"))
-    entry_amount = position_entry_amount(position)
-    return exit_amount - entry_amount if exit_amount > 0 and entry_amount > 0 else 0.0
-
-
-def safe_float(value: Any) -> float:
-    try:
-        return float(value or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def attach_trigger_times(db: MarketDatabase, rows: list[dict[str, Any]]) -> None:
     for row in rows:
         symbol = normalize_symbol(str(row.get("symbol") or ""))
@@ -383,25 +280,12 @@ def first_minute_trigger_time(db: MarketDatabase, symbol: str, trade_date: str, 
     return str(row["trade_time"] or "") if row else ""
 
 
-def load_position_payload(position_file: Path) -> dict[str, Any]:
-    if not position_file.exists():
-        return {"positions": [], "closed_positions": []}
-    try:
-        payload = json.loads(position_file.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return {"positions": [], "closed_positions": []}
-    if isinstance(payload, list):
-        payload = {"positions": payload}
-    if not isinstance(payload, dict):
-        payload = {}
-    payload.setdefault("positions", [])
-    payload.setdefault("closed_positions", [])
-    return payload
+def load_position_payload(position_file):
+    return position_store.load(position_file)
 
 
-def save_position_payload(position_file: Path, payload: dict[str, Any]) -> None:
-    position_file.parent.mkdir(parents=True, exist_ok=True)
-    position_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+def save_position_payload(position_file, payload):
+    position_store.save(position_file, payload)
 
 
 def is_after_tail_window(value: str) -> bool:

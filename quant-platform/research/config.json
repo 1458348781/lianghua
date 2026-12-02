@@ -1,0 +1,95 @@
+{
+  "version": "factor-research-v2",
+  "source_root": "D:/BaiduNetdiskDownload/lianghua",
+  "initial_cash": 1000000,
+  "seed": 20261029,
+  "cost": {
+    "commission_rate": 0.0003,
+    "stamp_tax_rate": 0.001,
+    "slippage_rate": 0.001
+  },
+  "rules": {
+    "min_price": 3,
+    "max_price": 500,
+    "min_observed_days": 60,
+    "corporate_action_tolerance": 0.01,
+    "exclude_bj": true,
+    "max_horizon": 10
+  },
+  "splits": {
+    "dev": {
+      "start": "2016-01-01",
+      "end": "2022-12-31",
+      "purpose": "factor_research"
+    },
+    "valid": {
+      "start": "2023-01-01",
+      "end": "2023-12-31",
+      "purpose": "parameter_selection"
+    },
+    "test": {
+      "start": "2024-01-01",
+      "end": "2025-12-31",
+      "purpose": "contaminated_regression"
+    },
+    "recent": {
+      "start": "2026-01-01",
+      "end": "2026-03-13",
+      "purpose": "state_check_no_annualization"
+    },
+    "holdout": {
+      "start": "2026-04-01",
+      "end": "2099-12-31",
+      "purpose": "prospective_paper_only"
+    }
+  },
+  "constraints": {
+    "min_trades": 60,
+    "min_year_trades": 12,
+    "max_drawdown": 0.1,
+    "worst_trade": -0.1,
+    "min_passing_candidates": 200
+  },
+  "bootstrap": {
+    "samples": 1000,
+    "block": 5,
+    "quantile": 0.05
+  },
+  "capacity": {
+    "participation_rate": 0.05,
+    "prior_amount_rate": 0.1,
+    "impact_coefficient": 0.35,
+    "required_multiple": 3,
+    "impact_scenarios": [
+      0.2,
+      0.35,
+      0.5
+    ]
+  },
+  "baseline": {
+    "reference_file": "baseline_reference.json",
+    "relative_tolerance": 0.1
+  },
+  "selection": {
+    "min_events": 300,
+    "fdr_q": 0.1,
+    "max_correlation": 0.7,
+    "min_factors": 3,
+    "max_factors": 6
+  },
+  "decisions": {
+    "version": "preregistered-2026-10-29",
+    "research_close_strength": 0,
+    "replication_close_strength": 0.998,
+    "partial_atr_stage": "B_only",
+    "dsr_trials": "unique_stage_A",
+    "trade_count_absolute_floor": 160,
+    "factor_bounds_digest": "e5d106547dc60f4b8e8b5e9ec8b5ab878a988cdea1b019f98d05d088900eb29f",
+    "search_space_digest": "a2b102756ad69f2c11320874fb61bd13fb3a7d5c3dcbd9321675f56cd8956ddf"
+  },
+  "diagnostic_trigger": {
+    "open_gap_min_pct": 1.55,
+    "open_gap_max_pct": 4.1,
+    "high_from_open_pct": 2.4
+  }
+}

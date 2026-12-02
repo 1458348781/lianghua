@@ -6,20 +6,23 @@ import mimetypes
 from datetime import date, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
 from urllib.parse import parse_qs, urlparse
 
+from . import champion, position_store
 from .backtest import BacktestEngine
-from .config import PROJECT_ROOT, WEB_DIR, ensure_directories
+from .config import PROJECT_ROOT, WEB_DIR, MINUTE_PARQUET_ROOT, ensure_directories
 from .data_sources import DataSourceError, SampleSource, get_source, normalize_symbol
 from .metrics import equity_with_drawdown, monthly_returns
 from .minute_backtest import DivergenceMinuteBacktestEngine
 from .realtime import fetch_sina_realtime, scan_realtime_divergence, scan_realtime_signal_engine
 from .screener import scan_start_with_buffer, scan_strategy_signals
 from .storage import DataPortal, MarketDatabase, board_label
-from .strategy import DIVERGENCE_2024_2026_PARAMS, create_strategy, strategy_catalog
+from .strategy import DEFAULT_STRATEGY_NAME, DIVERGENCE_2024_2026_PARAMS, create_strategy, strategy_catalog
 
 
 RESULTS: dict[str, dict] = {}
+RESULTS_LOCK = Lock()
 BOARD_UNIVERSES = {"all", "chinext", "star", "main"}
 POSITION_FILE = PROJECT_ROOT / "config" / "watch_positions.json"
 RUNTIME_DIR = PROJECT_ROOT / "data" / "runtime"
@@ -39,7 +42,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/health":
                 self.write_json({"ok": True, "database": str(self.db.path)})
             elif parsed.path == "/api/strategies":
-                self.write_json({"strategies": strategy_catalog()})
+                self.write_json({"default_strategy": DEFAULT_STRATEGY_NAME, "strategies": strategy_catalog()})
+            elif parsed.path == "/api/champion":
+                self.write_json({
+                    **champion.read_snapshot(),
+                    "live_engine_available": champion.live_engine_available(),
+                })
             elif parsed.path == "/api/symbols":
                 self.write_json({"symbols": self.db.list_symbols()})
             elif parsed.path == "/api/candidate-pool":
@@ -60,15 +68,38 @@ class ApiHandler(BaseHTTPRequestHandler):
                 symbol = params.get("symbol", [""])[0]
                 start_date = params.get("start_date", ["1900-01-01"])[0]
                 end_date = params.get("end_date", ["2999-12-31"])[0]
-                self.write_json({"data": self.db.query_minute(symbol, start_date, end_date)})
+                if start_date == end_date:
+                    date.fromisoformat(start_date)
+                    engine = DivergenceMinuteBacktestEngine(self.db, {"symbols": [symbol]})
+                    rows = engine._query_minutes(start_date, [symbol])
+                    daily = self.db.query_daily(symbol, start_date, end_date)
+                    pre_close = daily[0].get("pre_close") if daily else None
+                    for row in rows:
+                        row["pre_close"] = pre_close
+                        row["pct_chg"] = (row["close"] / pre_close - 1) * 100 if pre_close and pre_close > 0 else None
+                    self.write_json({"data": rows})
+                else:
+                    self.write_json({"data": self.db.query_minute(symbol, start_date, end_date)})
+            elif parsed.path == "/api/market-data/minute-availability":
+                with self.db.connect() as conn:
+                    dates = {row[0] for row in conn.execute("select distinct trade_date from stock_minute")}
+                if MINUTE_PARQUET_ROOT.is_dir():
+                    for year in MINUTE_PARQUET_ROOT.iterdir():
+                        if year.is_dir() and len(year.name) == 4 and year.name.isdigit():
+                            for path in year.glob("????????.parquet"):
+                                name = path.stem
+                                if name.isdigit():
+                                    dates.add(f"{name[:4]}-{name[4:6]}-{name[6:8]}")
+                self.write_json({"dates": sorted(dates)})
             elif parsed.path == "/api/positions":
                 self.handle_positions_get()
             elif parsed.path.startswith("/api/backtests/"):
                 backtest_id = parsed.path.rsplit("/", 1)[-1]
-                if backtest_id not in RESULTS:
+                result = RESULTS.get(backtest_id)
+                if result is None:
                     self.write_error(HTTPStatus.NOT_FOUND, "回测结果不存在")
                     return
-                self.write_json(RESULTS[backtest_id])
+                self.write_json(result)
             elif parsed.path == "/" or not parsed.path.startswith("/api/"):
                 self.serve_static(parsed.path)
             else:
@@ -149,6 +180,16 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.write_json({"downloaded": downloaded, "warnings": warnings, "symbols": self.db.list_symbols()})
 
     def handle_backtest(self, body: dict) -> None:
+        strategy_name = body.get("strategy_name") or DEFAULT_STRATEGY_NAME
+        if strategy_name == DEFAULT_STRATEGY_NAME:
+            try:
+                result = champion.run_backtest(body)
+            except ValueError as exc:
+                self.write_error(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self.write_backtest_result(result)
+            return
+
         universe = body.get("universe", "selected")
         start_date = body.get("start_date", "2020-01-01")
         end_date = body.get("end_date", "2024-12-31")
@@ -169,7 +210,6 @@ class ApiHandler(BaseHTTPRequestHandler):
             body["universe_symbol_count"] = len(symbols)
             body["universe_label"] = board_label(universe)
 
-        strategy_name = body.get("strategy_name", "moving_average")
         if strategy_name == "divergence_tactic":
             engine = DivergenceMinuteBacktestEngine(self.db, body)
         else:
@@ -178,7 +218,13 @@ class ApiHandler(BaseHTTPRequestHandler):
         result = engine.run()
         result["equity_curve"] = equity_with_drawdown(result["equity_curve"])
         result["monthly_returns"] = monthly_returns(result["equity_curve"])
-        RESULTS[result["id"]] = result
+        self.write_backtest_result(result)
+
+    def write_backtest_result(self, result: dict) -> None:
+        with RESULTS_LOCK:
+            RESULTS[result["id"]] = result
+            while len(RESULTS) > 20:
+                RESULTS.pop(next(iter(RESULTS)))
         self.write_json(result)
 
     def handle_strategy_signals(self, body: dict) -> None:
@@ -269,6 +315,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             }
         )
 
+    @position_store.transactional(lambda *args, **kwargs: POSITION_FILE)
     def handle_position_upsert(self, body: dict) -> None:
         raw_symbol = str(body.get("symbol") or "").strip()
         symbol = normalize_symbol(raw_symbol) if raw_symbol else ""
@@ -305,6 +352,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.save_position_payload(payload)
         self.handle_positions_get()
 
+    @position_store.transactional(lambda *args, **kwargs: POSITION_FILE)
     def handle_position_close(self, body: dict) -> None:
         raw_symbol = str(body.get("symbol") or "").strip()
         symbol = normalize_symbol(raw_symbol) if raw_symbol else ""
@@ -349,24 +397,11 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.save_position_payload(payload)
         self.handle_positions_get()
 
-    def load_position_payload(self) -> dict:
-        if not POSITION_FILE.exists():
-            return {"positions": [], "closed_positions": []}
-        try:
-            data = json.loads(POSITION_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {"positions": [], "closed_positions": []}
-        if isinstance(data, list):
-            data = {"positions": data}
-        if not isinstance(data, dict):
-            data = {}
-        data.setdefault("positions", [])
-        data.setdefault("closed_positions", [])
-        return data
+    def load_position_payload(self):
+        return position_store.load(POSITION_FILE)
 
-    def save_position_payload(self, payload: dict) -> None:
-        POSITION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        POSITION_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    def save_position_payload(self, payload):
+        position_store.save(POSITION_FILE, payload)
 
     def enrich_positions(self, positions: list[dict]) -> list[dict]:
         symbols = [normalize_symbol(item.get("symbol", "")) for item in positions if item.get("symbol")]

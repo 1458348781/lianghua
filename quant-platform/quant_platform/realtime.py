@@ -256,6 +256,12 @@ def scan_realtime_signal_engine(
     board: str | None = "all",
     symbols: list[str] | None = None,
 ) -> dict[str, Any]:
+    requested = params or {}
+    unsupported = [key for key in ("entry_confirm_bars", "account_stop_drawdown", "market_min_breadth20", "market_min_limitup_avg5") if float(requested.get(key) or 0) > 0]
+    if float(requested.get("market_min_ret20", -1.0)) > -0.99:
+        unsupported.append("market_min_ret20")
+    if unsupported:
+        raise ValueError("实时快照暂不支持这些分钟/全市场风控参数: " + ", ".join(unsupported))
     started = time.perf_counter()
     board = board or "all"
     if symbols is None:

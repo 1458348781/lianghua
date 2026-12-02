@@ -7,11 +7,10 @@ from pathlib import Path
 
 import joblib
 import pandas as pd
-from lightgbm import LGBMClassifier, LGBMRegressor
-from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import average_precision_score, mean_absolute_error, roc_auc_score
 
-from feature_utils import FEATURE_NAMES
+from feature_utils import FEATURE_NAMES, FEATURE_VERSION
+from validation import split_by_date
 
 
 TARGETS = {
@@ -27,11 +26,9 @@ def train(dataset_path: Path, model_dir: Path, use_gpu: bool) -> dict:
     if data.empty:
         raise SystemExit("Dataset is empty. Build dataset with a wider date range first.")
     data = data.sort_values("trade_date").reset_index(drop=True)
-    split_index = max(1, int(len(data) * 0.8))
-    train_df = data.iloc[:split_index].copy()
-    test_df = data.iloc[split_index:].copy()
-    if test_df.empty:
-        test_df = train_df.copy()
+    if "feature_version" not in data or not data["feature_version"].eq(FEATURE_VERSION).all():
+        raise ValueError("旧特征数据不适用于盘中决策，请先重新构建数据集")
+    train_df, test_df = split_by_date(data)
 
     x_train = train_df[FEATURE_NAMES].fillna(0)
     x_test = test_df[FEATURE_NAMES].fillna(0)
@@ -40,6 +37,10 @@ def train(dataset_path: Path, model_dir: Path, use_gpu: bool) -> dict:
     model_payload = {
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "feature_names": FEATURE_NAMES,
+        "feature_version": FEATURE_VERSION,
+        "validation": "date-grouped-purged-holdout",
+        "train_end_date": str(train_df["trade_date"].max()),
+        "test_start_date": str(test_df["trade_date"].min()),
         "targets": {},
         "dataset_rows": int(len(data)),
         "train_rows": int(len(train_df)),
@@ -52,13 +53,10 @@ def train(dataset_path: Path, model_dir: Path, use_gpu: bool) -> dict:
         y_train = train_df[target]
         y_test = test_df[target]
         if kind == "classifier":
+            if y_train.nunique() < 2:
+                raise ValueError(f"训练标签只有一个类别，无法评估: {target}")
             model, used_gpu = fit_classifier(x_train, y_train, use_gpu)
-            if y_train.nunique() == 2 and len(train_df) >= 80:
-                try:
-                    model = CalibratedClassifierCV(model, method="isotonic", cv=3)
-                    model.fit(x_train, y_train)
-                except Exception:
-                    pass
+            # Leave the chronological holdout untouched; no random-fold calibration.
             prob = model.predict_proba(x_test)[:, 1] if hasattr(model, "predict_proba") else model.predict(x_test)
             metrics[name] = {
                 "positive_rate_train": round(float(y_train.mean()), 6),
@@ -90,6 +88,7 @@ def train(dataset_path: Path, model_dir: Path, use_gpu: bool) -> dict:
 
 
 def fit_classifier(x, y, use_gpu: bool):
+    from lightgbm import LGBMClassifier
     params = classifier_params()
     if use_gpu:
         try:
@@ -104,6 +103,7 @@ def fit_classifier(x, y, use_gpu: bool):
 
 
 def fit_regressor(x, y, use_gpu: bool):
+    from lightgbm import LGBMRegressor
     params = regressor_params()
     if use_gpu:
         try:

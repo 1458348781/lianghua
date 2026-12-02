@@ -47,6 +47,14 @@ def filter_by_board(items: list[dict[str, Any]], board: str | None) -> list[dict
     return [item for item in items if board_matches(str(item.get("symbol", "")), board)]
 
 
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
+
 class MarketDatabase:
     def __init__(self, path: Path = DATABASE_PATH) -> None:
         ensure_directories()
@@ -55,7 +63,7 @@ class MarketDatabase:
         self._init_schema()
 
     def connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path)
+        conn = sqlite3.connect(self.path, timeout=30, factory=ClosingConnection)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -284,19 +292,15 @@ class MarketDatabase:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                select b.symbol, coalesce(b.name, '') as name,
+                select d.symbol, coalesce(b.name, '') as name,
                        min(d.trade_date) as start_date, max(d.trade_date) as end_date,
                        count(d.trade_date) as rows
-                from stock_basic b
-                join stock_daily d on d.symbol = b.symbol
-                where b.is_st = 0
-                  and (b.status = '' or b.status = '1')
-                  and b.name not like '%退%'
-                  and (b.float_mv <= 0 or b.float_mv between 2000000000 and 20000000000)
-                  and d.trade_date between ? and ?
-                group by b.symbol, b.name
+                from stock_daily d
+                left join stock_basic b on d.symbol = b.symbol
+                where d.trade_date between ? and ?
+                group by d.symbol, b.name
                 having rows >= ?
-                order by b.symbol
+                order by d.symbol
                 """,
                 (start_date, end_date, min_rows),
             ).fetchall()
@@ -413,20 +417,23 @@ class MarketDatabase:
         normalized = [normalize_symbol(symbol) for symbol in symbols]
         result: dict[str, list[dict[str, Any]]] = {}
         with self.connect() as conn:
-            for symbol in normalized:
+            for chunk in _chunks(normalized):
+                marks = ",".join("?" for _ in chunk)
                 rows = conn.execute(
-                    """
-                    select symbol, trade_date, open, high, low, close, pre_close, volume, amount,
-                           turnover, pct_chg, is_st, source
-                    from stock_daily
-                    where symbol = ? and trade_date < ?
-                    order by trade_date desc
-                    limit ?
+                    f"""
+                    select * from (
+                        select symbol, trade_date, open, high, low, close, pre_close, volume, amount,
+                               turnover, pct_chg, is_st, source,
+                               row_number() over (partition by symbol order by trade_date desc) as row_number
+                        from stock_daily where symbol in ({marks}) and trade_date < ?
+                    ) where row_number <= ? order by symbol, trade_date
                     """,
-                    (symbol, before_date, limit),
+                    (*chunk, before_date, limit),
                 ).fetchall()
-                if rows:
-                    result[symbol] = [dict(row) for row in reversed(rows)]
+                for row in rows:
+                    item = dict(row)
+                    item.pop("row_number")
+                    result.setdefault(item["symbol"], []).append(item)
         return result
 
     def get_calendar(self, symbols: list[str], start_date: str, end_date: str) -> list[str]:

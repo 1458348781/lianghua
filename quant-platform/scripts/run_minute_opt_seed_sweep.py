@@ -32,6 +32,8 @@ from optimize_divergence2_params import (  # noqa: E402
 )
 
 
+from quant_platform.config import RESULT_DIR, MINUTE_PARQUET_ROOT
+
 DEFAULT_SEEDS = [
     910231,
     918577,
@@ -44,7 +46,7 @@ DEFAULT_SEEDS = [
     984127,
     995669,
 ]
-DEFAULT_OUTPUT_DIR = Path(r"D:\lianghua\result3\minute_opt_seed_sweep")
+DEFAULT_OUTPUT_DIR = RESULT_DIR / 'minute_opt_seed_sweep'
 
 
 def main() -> None:
@@ -77,6 +79,8 @@ def main() -> None:
     parser.add_argument("--base-params-json", default="")
     parser.add_argument("--local-search", action="store_true")
     args = parser.parse_args()
+    from research.common import archived_search_cli
+    archived_search_cli()
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

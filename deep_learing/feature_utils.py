@@ -14,6 +14,8 @@ if str(PROJECT) not in sys.path:
 from quant_platform.strategy import DivergenceStrategy  # noqa: E402
 
 
+FEATURE_VERSION = "pre-entry-v2"
+
 FEATURE_NAMES = [
     "is_20cm",
     "price",
@@ -32,8 +34,6 @@ FEATURE_NAMES = [
     "day2_amplitude",
     "day2_close_vs_day1_close",
     "entry_open_gap_pct_chg",
-    "entry_high_from_open_pct_chg",
-    "entry_breakout_pct",
     "ret_3",
     "ret_5",
     "ret_10",
@@ -60,14 +60,12 @@ def extract_features(symbol: str, rows: list[dict[str, Any]], entry_index: int) 
     t2 = rows[entry_index]
     strategy = DivergenceStrategy()
     pre_t = rows[: entry_index - 2]
-    pre_entry = rows[: entry_index + 1]
+    pre_entry = rows[:entry_index]
 
     previous_close = safe_float(t2.get("pre_close") or t1["close"])
     entry_open = safe_float(t2["open"])
-    entry_high = safe_float(t2["high"])
     day1_volume_base = mean([safe_float(row["volume"]) for row in pre_t[-5:]])
     day2_volume_base = safe_float(t["volume"])
-    previous_high = safe_float(t1["high"])
 
     features = {
         "is_20cm": 1.0 if is_20cm_symbol(symbol) else 0.0,
@@ -87,8 +85,6 @@ def extract_features(symbol: str, rows: list[dict[str, Any]], entry_index: int) 
         "day2_amplitude": amplitude(t1),
         "day2_close_vs_day1_close": safe_float(t1["close"]) / safe_float(t["close"]) - 1 if safe_float(t["close"]) else 0.0,
         "entry_open_gap_pct_chg": (entry_open / previous_close - 1) * 100 if previous_close else 0.0,
-        "entry_high_from_open_pct_chg": (entry_high / entry_open - 1) * 100 if entry_open else 0.0,
-        "entry_breakout_pct": entry_high / previous_high - 1 if previous_high else 0.0,
         "ret_3": rolling_return(pre_entry, 3),
         "ret_5": rolling_return(pre_entry, 5),
         "ret_10": rolling_return(pre_entry, 10),
@@ -144,7 +140,6 @@ def fallback_trade_probability(features: dict[str, float]) -> float:
     score = 0.0
     score += clamp((features.get("day2_close_position", 0) - 0.45) / 0.35, -1, 1) * 0.18
     score += clamp((0.06 - features.get("day2_upper_shadow", 0)) / 0.06, -1, 1) * 0.14
-    score += clamp((features.get("entry_high_from_open_pct_chg", 0) - 3.0) / 5.0, -1, 1) * 0.16
     score += clamp((features.get("ret_20", 0) - 0.05) / 0.25, -1, 1) * 0.10
     score += clamp((features.get("amp_30", 0) - 0.18) / 0.30, -1, 1) * 0.08
     score -= clamp((features.get("day2_volume_ratio_day1", 0) - 1.4) / 0.8, 0, 1) * 0.10

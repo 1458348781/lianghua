@@ -15,7 +15,7 @@ if str(PROJECT) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from feature_utils import FEATURE_NAMES, extract_features, make_labels  # noqa: E402
+from feature_utils import FEATURE_NAMES, FEATURE_VERSION, extract_features, make_labels  # noqa: E402
 from quant_platform.storage import MarketDatabase  # noqa: E402
 from quant_platform.strategy import DivergenceStrategy  # noqa: E402
 
@@ -64,13 +64,15 @@ def build_dataset(start_date: str, end_date: str, output: Path, min_rows: int, b
                 "symbol": symbol,
                 "trade_date": signal_date,
                 "entry_price": strategy._entry_price(t1, t2),  # type: ignore[attr-defined]
+                "feature_version": FEATURE_VERSION,
+                "label_end_date": rows[index + 3]["trade_date"],
             }
             row.update(features)
             row.update(labels)
             rows_out.append(row)
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    fieldnames = ["symbol", "trade_date", "entry_price", *FEATURE_NAMES, *label_names()]
+    fieldnames = ["symbol", "trade_date", "entry_price", "feature_version", "label_end_date", *FEATURE_NAMES, *label_names()]
     with output.open("w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()

@@ -1,0 +1,7 @@
+{
+  "extends": "config.json",
+  "section": "constraints",
+  "score_mode": "robust_v2",
+  "objective": "block_bootstrap_sharpe_p05",
+  "note": "Thresholds and cost rates live in config.json only. Gate evidence is mandatory."
+}

@@ -4,6 +4,9 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any
 
+from .champion import DEFAULT_PARAMS, DEFAULT_STRATEGY_NAME
+from .price_limits import limit_price, limit_ratio
+
 
 class Strategy:
     name = "base"
@@ -21,6 +24,19 @@ class Strategy:
 
     def on_bar(self, context: "Context", data: dict[str, dict[str, Any]]) -> None:
         raise NotImplementedError
+
+
+class ThreeAssetChampionStrategy(Strategy):
+    name = DEFAULT_STRATEGY_NAME
+    label = "三等分冠军组合（46维A股+黄金+纳指）"
+    description = (
+        "默认采用 R91 46 维高级分钟 5 种子装袋 A 股选股 + 黄金 ETF (518880.SH) + "
+        "纳指 100 ETF (513100.SH) 95% 三等分配置 + 5% 现金底仓，±2 个百分点再平衡带。"
+    )
+    params = dict(DEFAULT_PARAMS)
+
+    def on_bar(self, context: Context, data: dict[str, dict[str, Any]]) -> None:
+        raise NotImplementedError("三等分冠军组合由三资产组合引擎执行")
 
 
 @dataclass
@@ -132,8 +148,9 @@ DIVERGENCE_2024_2026_PARAMS: dict[str, Any] = {
     "stop_loss": -0.02,
     "min_price": 3,
     "max_price": 500,
-    "min_turnover": 5.7,
-    "max_turnover": 41.7,
+    # Legacy parameters are retained for old configuration compatibility, but no longer filter signals.
+    "min_turnover": 0,
+    "max_turnover": 1000000,
     "day1_min_volume_ratio": 0.54,
     "day1_max_volume_ratio": 3.0,
     "range_min_amplitude_30": 0.194,
@@ -162,6 +179,9 @@ DIVERGENCE_2024_2026_PARAMS: dict[str, Any] = {
     "account_stop_cooldown_days": 0,
     "large_loss_cooldown_pct": 0.055,
     "large_loss_cooldown_days": 6,
+    "market_min_ret20": -1.0,
+    "market_min_breadth20": 0.0,
+    "market_min_limitup_avg5": 0.0,
 }
 
 
@@ -170,6 +190,11 @@ class DivergenceStrategy(Strategy):
     label = "分歧流2"
     description = "分歧流2：T/T+1 可控分歧后，T+2 盘中突破即买。"
     params = dict(DIVERGENCE_2024_2026_PARAMS)
+
+    def __init__(self, **params: Any) -> None:
+        super().__init__(**params)
+        if float(self.params.get("entry_day_stop_loss") or 0):
+            raise ValueError("当前执行模型禁止买入当日卖出，entry_day_stop_loss必须为0")
 
     def init(self, context: Context) -> None:
         self.entries: dict[str, dict[str, Any]] = {}
@@ -261,14 +286,12 @@ class DivergenceStrategy(Strategy):
             return False
         avg_vol_5 = sum(self._safe_float(row["volume"]) for row in pre_five) / 5
         volume_ratio = self._safe_float(t["volume"]) / avg_vol_5 if avg_vol_5 else 0
-        turnover = self._safe_float(t.get("turnover", 0))
         day1_ok = (
             self._is_limit_up(symbol, t)
             and not self._is_one_price_board(t)
             and float(self.params["day1_min_volume_ratio"])
             <= volume_ratio
             <= float(self.params["day1_max_volume_ratio"])
-            and float(self.params["min_turnover"]) <= turnover <= float(self.params["max_turnover"])
         )
         if not day1_ok:
             return False
@@ -322,13 +345,18 @@ class DivergenceStrategy(Strategy):
         return max(self._safe_float(previous_row["high"]), trigger_from_open)
 
     def _is_limit_up(self, symbol: str, row: dict[str, Any]) -> bool:
-        threshold = 19.5 if symbol.startswith(("300", "301", "688", "689")) else 9.75
-        return self._pct_chg(row) >= threshold and self._safe_float(row["close"]) >= self._safe_float(row["high"]) * 0.995
+        previous = self._safe_float(row.get('pre_close'))
+        if previous <= 0:
+            return False
+        upper = limit_price(previous, limit_ratio(symbol, str(row.get('trade_date', '9999-01-01')), bool(row.get('is_st', 0))))
+        return self._safe_float(row['close']) >= upper - .005 and self._safe_float(row['close']) >= self._safe_float(row['high']) - .005
 
     def _hit_limit_up(self, symbol: str, row: dict[str, Any]) -> bool:
-        threshold = 19.5 if symbol.startswith(("300", "301", "688", "689")) else 9.75
         pre_close = self._safe_float(row.get("pre_close", 0))
-        return (self._safe_float(row["high"]) / pre_close - 1) * 100 >= threshold if pre_close else False
+        if pre_close <= 0:
+            return False
+        upper = limit_price(pre_close, limit_ratio(symbol, str(row.get('trade_date', '9999-01-01')), bool(row.get('is_st', 0))))
+        return self._safe_float(row['high']) >= upper - .005
 
     def _is_one_price_board(self, row: dict[str, Any]) -> bool:
         open_ = self._safe_float(row["open"])
@@ -354,7 +382,7 @@ class DivergenceStrategy(Strategy):
         return (self._safe_float(row["high"]) - close) / close if close else 1
 
     def _target_weight(self, position_count: int) -> float:
-        return min(0.5, 1 / position_count) if position_count > 0 else 0.0
+        return 1 / position_count if position_count > 0 else 0.0
 
     def _calendar_distance(self, context: Context, start: str, end: str) -> int:
         calendar_index = context.config.get("calendar_index", {})
@@ -647,6 +675,7 @@ class DivergenceFlowStrategy(DivergenceStrategy):
         return code.startswith(("000", "001", "002", "003", "600", "601", "603", "605"))
 
 STRATEGIES: dict[str, type[Strategy]] = {
+    ThreeAssetChampionStrategy.name: ThreeAssetChampionStrategy,
     MovingAverageStrategy.name: MovingAverageStrategy,
     MomentumStrategy.name: MomentumStrategy,
     GapTStrategy.name: GapTStrategy,

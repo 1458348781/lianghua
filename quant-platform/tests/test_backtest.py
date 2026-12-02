@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from quant_platform.backtest import BacktestEngine
-from quant_platform.config import DATABASE_DIR
 from quant_platform.data_sources import SampleSource
 from quant_platform.storage import DataPortal, MarketDatabase
 from quant_platform.strategy import create_strategy
@@ -16,7 +16,9 @@ from quant_platform.strategy import create_strategy
 
 class BacktestSmokeTest(unittest.TestCase):
     def test_moving_average_backtest_runs(self) -> None:
-        db = MarketDatabase(DATABASE_DIR / "test_backtest.sqlite")
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        db = MarketDatabase(Path(temporary.name) / "test_backtest.sqlite")
         bars = SampleSource().fetch_daily("000001.SZ", "2020-01-01", "2020-12-31")
         db.upsert_daily(bars)
         config = {

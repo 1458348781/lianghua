@@ -20,53 +20,16 @@ if str(ROOT) not in sys.path:
 from quant_platform.backtest import BacktestEngine  # noqa: E402
 from quant_platform.screener import scan_start_with_buffer  # noqa: E402
 from quant_platform.storage import MarketDatabase  # noqa: E402
-from quant_platform.strategy import create_strategy  # noqa: E402
+from quant_platform.strategy import create_strategy, DIVERGENCE_2024_2026_PARAMS
+from quant_platform.metrics import METRICS_VERSION
+from quant_platform.config import RESULT_DIR  # noqa: E402
 
 
-RESULT_DIR = Path(r"D:\lianghua\result2")
+
 _WORKER_YEARS_DATA: dict[str, "YearData"] = {}
 _WORKER_ARGS: dict[str, Any] = {}
 
-BASE_PARAMS: dict[str, Any] = {
-    "max_positions": 2,
-    "hold_days": 5,
-    "stop_loss": -0.0115,
-    "min_price": 3,
-    "max_price": 500,
-    "min_turnover": 5.7,
-    "max_turnover": 40.2,
-    "day1_min_volume_ratio": 0.85,
-    "day1_max_volume_ratio": 3.26,
-    "range_min_amplitude_30": 0.245,
-    "range_min_return_20": 0.091,
-    "day2_min_pct_chg": -2.6,
-    "day2_max_pct_chg": 6.2,
-    "day2_max_volume_ratio": 2.03,
-    "day2_min_close_position": 0.66,
-    "day2_max_upper_shadow": 0.082,
-    "day2_min_close_vs_day1_close": 1.002,
-    "entry_min_open_gap_pct_chg": 1.55,
-    "entry_max_open_gap_pct_chg": 4.5,
-    "entry_min_high_from_open_pct_chg": 4.5,
-    "profit_protect_trigger": 0.0,
-    "profit_protect_floor": 0.0,
-    "trailing_stop_trigger": 0.0,
-    "trailing_stop_drawdown": 0.0,
-    "partial_take_profit_trigger": 0.0,
-    "partial_take_profit_ratio": 0.0,
-    "partial_take_profit2_trigger": 0.0,
-    "partial_take_profit2_ratio": 0.0,
-    "entry_day_stop_loss": 0.0,
-    "entry_confirm_bars": 0,
-    "entry_confirm_pullback": 0.0,
-    "account_stop_drawdown": 0.0,
-    "account_stop_cooldown_days": 0,
-    "large_loss_cooldown_pct": 0.0,
-    "large_loss_cooldown_days": 0,
-    "market_min_ret20": -1.0,
-    "market_min_breadth20": 0.0,
-    "market_min_limitup_avg5": 0.0,
-}
+BASE_PARAMS: dict[str, Any] = dict(DIVERGENCE_2024_2026_PARAMS)
 
 MODE_DEFAULTS = {
     "smoke": {"trials": 100, "workers": 4},
@@ -138,10 +101,10 @@ def main() -> None:
         choices=["default", "winrate65", "profit400_win65", "profit1000_win75_dd8"],
         default="default",
         help=(
-            "default optimizes the original score; winrate65 prioritizes win rate >= 65%; "
-            "profit400_win65 targets cumulative return > 400%, win rate > 65%, and enough trades; "
-            "profit1000_win75_dd8 targets cumulative return > 1000%, win rate > 75%, "
-            "at least 90 trades, and max drawdown <= 8%."
+            "default optimizes the original score; winrate65 prioritizes win rate >= 65%%; "
+            "profit400_win65 targets cumulative return > 400%%, win rate > 65%%, and enough trades; "
+            "profit1000_win75_dd8 targets cumulative return > 1000%%, win rate > 75%%, "
+            "at least 90 trades, and max drawdown <= 8%%."
         ),
     )
     parser.add_argument("--top-n", type=int, default=50)
@@ -153,6 +116,8 @@ def main() -> None:
     parser.add_argument("--base-params-json", default="", help="JSON with best_params, base_params, or raw params.")
     parser.add_argument("--local-search", action="store_true", help="Sample near --base-params-json instead of broad random search.")
     args = parser.parse_args()
+    from research.common import archived_search_cli
+    archived_search_cli()
 
     defaults = MODE_DEFAULTS[args.mode]
     trials = args.trials or defaults["trials"]
@@ -783,17 +748,19 @@ def aggregate_yearly_metrics(yearly: dict[str, dict[str, Any]]) -> dict[str, Any
     buy_count = sum(int(metrics.get("buy_count") or 0) for metrics in valid)
     sell_count = sum(int(metrics.get("sell_count") or 0) for metrics in valid)
     weighted_avg_trade = 0.0
-    if sell_count:
+    if trade_count:
         weighted_avg_trade = sum(
-            float(metrics.get("avg_trade_return") or 0) * int(metrics.get("sell_count") or 0)
+            float(metrics.get("avg_trade_return") or 0) * int(metrics.get("trade_count") or 0)
             for metrics in valid
-        ) / sell_count
+        ) / trade_count
     return {
+        "metrics_version": METRICS_VERSION,
+        "aggregation_mode": "independent_years",
         "cumulative_return": round(cumulative - 1, 6),
         "annual_return": round(sum(float(metrics.get("annual_return") or 0) for metrics in valid) / len(valid), 6),
         "max_drawdown": round(min(float(metrics.get("max_drawdown") or 0) for metrics in valid), 6),
         "sharpe": round(sum(float(metrics.get("sharpe") or 0) for metrics in valid) / len(valid), 4),
-        "win_rate": round(sum(float(metrics.get("win_rate") or 0) for metrics in valid) / len(valid), 6),
+        "win_rate": round(sum(float(metrics.get("win_rate") or 0) * int(metrics.get("trade_count") or 0) for metrics in valid) / trade_count, 6) if trade_count else 0.0,
         "avg_trade_return": round(weighted_avg_trade, 6),
         "best_trade_return": round(max(float(metrics.get("best_trade_return") or 0) for metrics in valid), 6),
         "worst_trade_return": round(min(float(metrics.get("worst_trade_return") or 0) for metrics in valid), 6),
@@ -810,7 +777,17 @@ def score_metrics(
     target_trades: int = 0,
     max_trades: int = 0,
     score_mode: str = "default",
-) -> float:
+    *,
+    result: dict[str, Any] | None = None,
+    doubled_cost_result: dict[str, Any] | None = None,
+    dimensions: int = 8,
+    calibrated: bool = False,
+) -> Any:
+    if score_mode == 'robust_v2':
+        if result is None:
+            raise ValueError('robust_v2需要净值曲线、逐笔账本和费用×2结果，不能仅用汇总指标评分')
+        from research.robust import score_result
+        return score_result(result, doubled_cost_result, dimensions, calibrated)
     annual = float(metrics.get("annual_return") or 0)
     cumulative = float(metrics.get("cumulative_return") or 0)
     drawdown = abs(float(metrics.get("max_drawdown") or 0))
@@ -1218,6 +1195,7 @@ def write_yearly_report(
 
 def unprefix_metrics(prefix: str, row: dict[str, Any]) -> dict[str, Any]:
     names = [
+        "metrics_version", "aggregation_mode", "order_count", "winning_position_count", "start_date", "end_date",
         "cumulative_return",
         "annual_return",
         "max_drawdown",
@@ -1236,6 +1214,7 @@ def unprefix_metrics(prefix: str, row: dict[str, Any]) -> dict[str, Any]:
 
 def prefix_metrics(prefix: str, metrics: dict[str, Any]) -> dict[str, Any]:
     names = [
+        "metrics_version", "aggregation_mode", "order_count", "winning_position_count", "start_date", "end_date",
         "cumulative_return",
         "annual_return",
         "max_drawdown",

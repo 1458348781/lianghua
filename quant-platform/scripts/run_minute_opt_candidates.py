@@ -31,7 +31,9 @@ from optimize_divergence2_params import (  # noqa: E402
 )
 
 
-DEFAULT_OUTPUT_DIR = Path(r"D:\lianghua\result\ml_candidate_verify")
+from quant_platform.config import RESULT_DIR, MINUTE_PARQUET_ROOT
+
+DEFAULT_OUTPUT_DIR = RESULT_DIR / 'ml_candidate_verify'
 
 
 def main() -> None:
@@ -74,11 +76,11 @@ def main() -> None:
         choices=["default", "winrate65", "profit400_win65", "profit1000_win75_dd8", "profit1000_win80_train"],
         default="default",
         help=(
-            "default uses the original score; winrate65 ranks by win rate >= 65%; "
-            "profit400_win65 targets cumulative return > 400%, win rate > 65%, and enough trades; "
-            "profit1000_win75_dd8 targets cumulative return > 1000%, win rate > 75%, "
-            "at least 90 trades, and max drawdown <= 8%; "
-            "profit1000_win80_train is the train-only score for >=1000% return, >=80% win rate, "
+            "default uses the original score; winrate65 ranks by win rate >= 65%%; "
+            "profit400_win65 targets cumulative return > 400%%, win rate > 65%%, and enough trades; "
+            "profit1000_win75_dd8 targets cumulative return > 1000%%, win rate > 75%%, "
+            "at least 90 trades, and max drawdown <= 8%%; "
+            "profit1000_win80_train is the train-only score for >=1000%% return, >=80%% win rate, "
             "and at least 90 trades."
         ),
     )
@@ -97,6 +99,8 @@ def main() -> None:
         help="Per worker parquet minute cache size in symbol-days. Use 0 to disable.",
     )
     args = parser.parse_args()
+    from research.common import archived_search_cli
+    archived_search_cli()
 
     candidate_path = Path(args.candidate_csv)
     output_dir = Path(args.output_dir)

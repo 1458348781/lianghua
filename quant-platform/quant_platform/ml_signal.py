@@ -11,7 +11,7 @@ MODEL_PATH = DEEP_DIR / "models" / "divergence_trade_model.joblib"
 if str(DEEP_DIR) not in sys.path:
     sys.path.insert(0, str(DEEP_DIR))
 
-from feature_utils import FEATURE_NAMES, extract_features, fallback_trade_probability  # type: ignore  # noqa: E402
+from feature_utils import FEATURE_NAMES, FEATURE_VERSION, extract_features, fallback_trade_probability  # type: ignore  # noqa: E402
 
 
 _MODEL_CACHE: dict[str, Any] = {"mtime": None, "model": None, "load_failed": False}
@@ -28,6 +28,7 @@ def score_divergence_signal(symbol: str, rows: list[dict[str, Any]], entry_index
             "expected_return_3d": None,
             "ml_model_available": False,
             "ml_score_source": "rule_fallback",
+            "ml_message": _MODEL_CACHE.get("error") or "模型缺失，当前为规则评分",
         }
 
     x = [[features.get(name, 0.0) for name in model.get("feature_names", FEATURE_NAMES)]]
@@ -54,14 +55,18 @@ def load_model() -> dict[str, Any] | None:
     mtime = MODEL_PATH.stat().st_mtime
     if _MODEL_CACHE["model"] is not None and _MODEL_CACHE["mtime"] == mtime:
         return _MODEL_CACHE["model"]
+    if _MODEL_CACHE["load_failed"] and _MODEL_CACHE["mtime"] == mtime:
+        return None
     try:
         import joblib
 
         model = joblib.load(MODEL_PATH)
+        if model.get("feature_version") != FEATURE_VERSION or model.get("feature_names") != FEATURE_NAMES:
+            raise ValueError("模型特征版本过旧，需要重新构建数据集并训练")
         _MODEL_CACHE.update({"mtime": mtime, "model": model, "load_failed": False})
         return model
-    except Exception:
-        _MODEL_CACHE.update({"mtime": mtime, "model": None, "load_failed": True})
+    except Exception as exc:
+        _MODEL_CACHE.update({"mtime": mtime, "model": None, "load_failed": True, "error": str(exc)})
         return None
 
 

@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from lightgbm import LGBMRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, r2_score
 from sklearn.model_selection import train_test_split
@@ -36,8 +35,10 @@ from optimize_divergence2_params import (  # noqa: E402
 )
 
 
-DEFAULT_INPUT_ROOT = Path(r"D:\lianghua\result")
-DEFAULT_OUTPUT_DIR = Path(r"D:\lianghua\result\ml_suggest")
+from quant_platform.config import RESULT_DIR
+from quant_platform.metrics import METRICS_VERSION
+DEFAULT_INPUT_ROOT = RESULT_DIR
+DEFAULT_OUTPUT_DIR = RESULT_DIR / "ml_suggest"
 YEAR_METRIC_NAMES = [
     "cumulative_return",
     "annual_return",
@@ -120,10 +121,10 @@ def main() -> None:
         default="default",
         help=(
             "default uses the original score formula; winrate65 recomputes a high-win-rate score; "
-            "profit400_win65 targets cumulative return > 400%, win rate > 65%, and enough trades; "
-            "profit1000_win75_dd8 targets cumulative return > 1000%, win rate > 75%, "
-            "at least 90 trades, and max drawdown <= 8%; "
-            "profit1000_win80_train is the train-only score for >=1000% return, >=80% win rate, "
+            "profit400_win65 targets cumulative return > 400%%, win rate > 65%%, and enough trades; "
+            "profit1000_win75_dd8 targets cumulative return > 1000%%, win rate > 75%%, "
+            "at least 90 trades, and max drawdown <= 8%%; "
+            "profit1000_win80_train is the train-only score for >=1000%% return, >=80%% win rate, "
             "and at least 90 trades."
         ),
     )
@@ -141,6 +142,8 @@ def main() -> None:
         help="Bias generated candidates toward looser entry/setup filters and more trades.",
     )
     args = parser.parse_args()
+    from research.common import archived_search_cli
+    archived_search_cli()
 
     input_root = Path(args.input_root)
     output_dir = Path(args.output_dir)
@@ -160,7 +163,7 @@ def main() -> None:
         str(args.score_mode),
     )
     if loaded.frame.empty:
-        raise SystemExit(f"No usable scored rows found under {input_root}")
+        raise SystemExit(f"No compatible continuous-account scored rows found under {input_root}; rerun minute verification with current metrics before ML suggestion.")
     if len(loaded.frame) < 30:
         raise SystemExit(f"Need at least 30 usable rows, found {len(loaded.frame)}")
 
@@ -297,9 +300,15 @@ def load_history(
                 files_scanned += 1
                 for row in reader:
                     rows_seen += 1
+                    if row.get("all_metrics_version") != METRICS_VERSION or row.get("all_aggregation_mode") != "continuous":
+                        continue
+                    if score_years:
+                        start, end = row.get("all_start_date", "")[:4], row.get("all_end_date", "")[:4]
+                        if not start.isdigit() or not end.isdigit() or {str(y) for y in range(int(start), int(end) + 1)} != set(score_years):
+                            continue
                     metrics = None
                     if score_years:
-                        metrics = aggregate_metrics_from_years(row, score_years)
+                        metrics = unprefix_metrics("all", row)
                         if metrics is None:
                             continue
                         score = score_metrics(
@@ -423,6 +432,7 @@ def train_model(frame: pd.DataFrame, args: argparse.Namespace) -> tuple[Any, dic
     x_train, x_test, y_train, y_test = train_test_split(x, y, test_size=test_size, random_state=int(args.seed))
     device_effective = str(args.device)
     if args.model == "lightgbm":
+        from lightgbm import LGBMRegressor
         model = LGBMRegressor(
             n_estimators=max(50, int(args.trees)),
             learning_rate=float(args.learning_rate),

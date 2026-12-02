@@ -3,7 +3,7 @@ param(
   [int]$SmtpPort = 465,
   [string]$SmtpUser,
   [string]$SmtpPassword,
-  [string]$EmailTo = "202212620012@nuist.edu.cn"
+  [string]$EmailTo = "receiver@example.com"
 )
 
 $ErrorActionPreference = "Stop"

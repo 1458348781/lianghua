@@ -1,0 +1,18 @@
+{
+  "version": "replication-g05-v1",
+  "profile": "replication_g05",
+  "fixed": {
+    "day2_min_close_vs_day1_close": 0.998,
+    "day2_min_pct_chg": -100,
+    "day2_min_close_position": 0,
+    "day2_max_upper_shadow": 100,
+    "range_min_return_20": -1,
+    "min_turnover": 0,
+    "max_turnover": 1000000,
+    "profit_protect_trigger": 0,
+    "partial_take_profit_trigger": 0,
+    "partial_take_profit2_trigger": 0,
+    "large_loss_cooldown_pct": 0,
+    "hold_days": 5
+  }
+}

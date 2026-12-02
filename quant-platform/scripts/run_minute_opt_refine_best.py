@@ -32,8 +32,10 @@ from optimize_divergence2_params import (  # noqa: E402
 )
 
 
-DEFAULT_INPUT_ROOT = Path(r"D:\lianghua\result3")
-DEFAULT_OUTPUT_DIR = Path(r"D:\lianghua\result3\minute_opt_refine_best")
+from quant_platform.config import RESULT_DIR, MINUTE_PARQUET_ROOT
+
+DEFAULT_INPUT_ROOT = RESULT_DIR
+DEFAULT_OUTPUT_DIR = RESULT_DIR / 'minute_opt_refine_best'
 DEFAULT_SEEDS = [
     130013,
     130127,
@@ -86,11 +88,13 @@ def main() -> None:
         choices=["default", "winrate65", "profit400_win65"],
         default="default",
         help=(
-            "default uses the original score; winrate65 ranks by win rate >= 65%; "
-            "profit400_win65 targets cumulative return > 400%, win rate > 65%, and enough trades."
+            "default uses the original score; winrate65 ranks by win rate >= 65%%; "
+            "profit400_win65 targets cumulative return > 400%%, win rate > 65%%, and enough trades."
         ),
     )
     args = parser.parse_args()
+    from research.common import archived_search_cli
+    archived_search_cli()
 
     input_root = Path(args.input_root)
     output_dir = Path(args.output_dir)

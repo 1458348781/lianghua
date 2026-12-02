@@ -1,0 +1,71 @@
+{
+  "version": "reduced-7d-v3",
+  "profile": "research_default_v1",
+  "fixed": {
+    "day2_min_pct_chg": -100,
+    "day2_min_close_position": 0,
+    "day2_max_upper_shadow": 100,
+    "range_min_return_20": -1,
+    "min_turnover": 0,
+    "max_turnover": 1000000,
+    "hold_days": 5
+  },
+  "space": {
+    "amount_pct60_min": [
+      0.0,
+      0.3,
+      0.6
+    ],
+    "day2_max_pct_chg": [
+      3,
+      6,
+      9.1
+    ],
+    "entry_min_open_gap_pct_chg": [
+      0.0,
+      1.0,
+      1.55
+    ],
+    "entry_max_open_gap_pct_chg": [
+      2.5,
+      3.5,
+      4.1
+    ],
+    "entry_min_high_from_open_pct_chg": [
+      1.5,
+      2.4,
+      3.5
+    ],
+    "stop_atr_k": [
+      1.0,
+      1.5,
+      2.0,
+      2.5,
+      3.0
+    ],
+    "max_positions": [
+      1,
+      2,
+      3
+    ]
+  },
+  "note": "Pre-registered research hypothesis: close-strength removed; Stage A has seven dimensions, Stage B expands partial ATR separately. Absolute minimum trade count remains 160; stop floor increased from 0.5 to 1 ATR.",
+  "stage_b_expansion": {
+    "partial_atr_k": [
+      1,
+      2,
+      3
+    ]
+  },
+  "structural_space": [
+    "day2_max_pct_chg",
+    "entry_min_open_gap_pct_chg",
+    "entry_max_open_gap_pct_chg",
+    "entry_min_high_from_open_pct_chg",
+    "stop_atr_k",
+    "max_positions"
+  ],
+  "hypothesis_space": {
+    "amount_pct60_min": "amount_pct60"
+  }
+}

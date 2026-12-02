@@ -237,7 +237,7 @@ class BacktestEngine:
     def _snapshot(self, trade_date: str, prices: dict[str, float]) -> None:
         market_value = self.portfolio.market_value(prices)
         total_value = self.portfolio.cash + market_value
-        previous = self.equity_curve[-1]["total_value"] if self.equity_curve else total_value
+        previous = self.equity_curve[-1]["total_value"] if self.equity_curve else float(self.config["initial_cash"])
         daily_return = total_value / previous - 1 if previous else 0.0
         self.equity_curve.append(
             {

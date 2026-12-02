@@ -1,0 +1,17 @@
+@layer tokens, base, layout, components, motion;
+@layer tokens {
+  :root {
+    color-scheme: dark;
+    --sf-0:#090D12; --sf-1:#0F141B; --sf-2:#141A22; --sf-3:#1B222C; --sf-4:#222B37; --sf-well:#0C1117;
+    --t1:#E6EDF5; --t2:#A9B6C4; --t3:#7A8896; --t3b:#8C99A7; --t4:#5C6876;
+    --ac:#2FC7DE; --ac-hi:#7FE7F5; --ac-lo:#1E9FB6; --ac-wash:rgba(47,199,222,.10);
+    --up:#F2675C; --dn:#2EBE86; --flat:#8B98A6; --risk:#E8B54A;
+    --candidate:#6E8095; --triggered:#2FC7DE; --tail-ready:#E8B54A; --invalid:#B3707A;
+    --badge-text-candidate:#A7B4C2; --badge-text-triggered:#2FC7DE; --badge-text-tail-ready:#E8B54A; --badge-text-invalid:#D2A0A8;
+    --line:rgba(255,255,255,.09); --line-row:rgba(255,255,255,.06); --line-hover:rgba(255,255,255,.16);
+    --font-ui:"Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+    --font-num:"JetBrains Mono","Cascadia Mono",Consolas,monospace;
+    --mo-fast:140ms; --mo-view:220ms; --mo-drawer:280ms; --mo-ease:cubic-bezier(.22,1,.36,1);
+    --foc-hard:var(--ac-hi);
+  }
+}

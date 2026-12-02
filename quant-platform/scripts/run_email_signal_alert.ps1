@@ -1,5 +1,5 @@
 param(
-  [string]$To = "202212620012@nuist.edu.cn",
+  [string]$To = "",
   [switch]$Once,
   [switch]$DryRun
 )
@@ -26,7 +26,7 @@ if (Test-Path $ConfigPath) {
   } finally {
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Bstr)
   }
-  if ($To -eq "202212620012@nuist.edu.cn" -and $Config.email_to) {
+  if (-not $To -and $Config.email_to) {
     $To = $Config.email_to
   }
 }

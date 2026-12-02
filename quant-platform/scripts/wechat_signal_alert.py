@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from quant_platform import position_store
+from quant_platform.positions import auto_track_positions as track_positions, next_position_amount, position_entry_amount, closed_realized_pnl
+from quant_platform.execution import board_lot_size, Position, dynamic_stop_price
 from quant_platform.data_sources import normalize_symbol  # noqa: E402
 from quant_platform.realtime import fetch_sina_realtime, scan_realtime_signal_engine  # noqa: E402
 from quant_platform.storage import MarketDatabase, board_label  # noqa: E402
@@ -33,7 +36,7 @@ INITIAL_CAPITAL = 1_000_000.0
 
 DEFAULT_PARAMS: dict[str, Any] = dict(DIVERGENCE_2024_2026_PARAMS)
 
-HARD_EXIT_ALERTS = {"stop_open", "stop", "limit_failed", "expiry"}
+HARD_EXIT_ALERTS = {"stop_open", "stop", "limit_failed", "expiry", "profit_protect", "profit_protect_open", "trailing_stop", "trailing_stop_open"}
 
 
 def main() -> None:
@@ -60,7 +63,7 @@ def main() -> None:
     parser.add_argument("--webhook-url", default=os.getenv("WECHAT_ALERT_WEBHOOK", ""))
     parser.add_argument("--serverchan-sendkey", default=os.getenv("SERVERCHAN_SENDKEY", ""))
     parser.add_argument("--pushplus-token", default=os.getenv("PUSHPLUS_TOKEN", ""))
-    parser.add_argument("--email-to", default=os.getenv("ALERT_EMAIL_TO", "202212620012@nuist.edu.cn"))
+    parser.add_argument("--email-to", default=os.getenv("ALERT_EMAIL_TO", ""))
     parser.add_argument("--smtp-host", default=os.getenv("SMTP_HOST", ""))
     parser.add_argument("--smtp-port", type=int, default=int(os.getenv("SMTP_PORT", "465")))
     parser.add_argument("--smtp-user", default=os.getenv("SMTP_USER", ""))
@@ -328,105 +331,8 @@ def build_breakout_message(
     return "\n".join(lines)
 
 
-def auto_track_positions(position_file: Path, rows: list[dict[str, Any]], entry_date: str) -> int:
-    payload = load_position_payload(position_file)
-    positions = payload.setdefault("positions", [])
-    max_positions = max(1, int(DEFAULT_PARAMS.get("max_positions", 4)))
-    existing = {
-        normalize_symbol(str(item.get("symbol") or ""))
-        for item in positions
-        if item.get("active", True) and item.get("symbol")
-    }
-    slots = max(0, max_positions - len(existing))
-    if slots <= 0:
-        return 0
-    db = MarketDatabase()
-    enriched_rows = []
-    for item in rows:
-        copied = dict(item)
-        symbol = normalize_symbol(str(copied.get("symbol") or ""))
-        entry_price = to_float(copied.get("buy_price"))
-        trigger_time = first_minute_trigger_time(db, symbol, entry_date, entry_price)
-        copied["trigger_time"] = trigger_time or f"{entry_date} {copied.get('quote_time') or ''}".strip()
-        enriched_rows.append(copied)
-    changed = False
-    added = 0
-    for item in sorted(enriched_rows, key=lambda row: (str(row.get("trigger_time") or ""), normalize_symbol(str(row.get("symbol") or "")))):
-        if added >= slots:
-            break
-        symbol = normalize_symbol(str(item.get("symbol") or ""))
-        if not symbol or symbol in existing:
-            continue
-        entry_price = to_float(item.get("buy_price"))
-        if entry_price <= 0:
-            continue
-        amount = next_position_amount(payload, max_positions, INITIAL_CAPITAL)
-        lot_size = board_lot_size(symbol)
-        quantity = int(amount / entry_price / lot_size) * lot_size
-        if amount <= 0 or quantity <= 0:
-            continue
-        amount = quantity * entry_price
-        positions.append(
-            {
-                "symbol": symbol,
-                "name": item.get("name") or "",
-                "entry_date": entry_date,
-                "entry_price": round(entry_price, 4),
-                "quantity": quantity,
-                "lot_size": lot_size,
-                "amount": round(amount, 2),
-                "entry_amount": round(amount, 2),
-                "hold_days": int(DEFAULT_PARAMS.get("hold_days", 5)),
-                "partial_taken": False,
-                "partial2_taken": False,
-                "active": True,
-                "source": "auto_breakout",
-                "trigger_time": item.get("trigger_time") or "",
-            }
-        )
-        existing.add(symbol)
-        added += 1
-        changed = True
-    if changed:
-        save_position_payload(position_file, payload)
-    return added
-
-
-def next_position_amount(payload: dict[str, Any], max_positions: int, initial_capital: float) -> float:
-    active_positions = [
-        item
-        for item in payload.get("positions", [])
-        if item.get("active", True) and item.get("symbol")
-    ]
-    remaining_slots = max(1, max_positions - len(active_positions))
-    used_amount = sum(position_entry_amount(item) for item in active_positions)
-    realized_pnl = sum(closed_realized_pnl(item) for item in payload.get("closed_positions", []))
-    available_cash = max(0.0, float(initial_capital or INITIAL_CAPITAL) + realized_pnl - used_amount)
-    return available_cash / remaining_slots
-
-
-def position_entry_amount(position: dict[str, Any]) -> float:
-    amount = to_float(position.get("entry_amount")) or to_float(position.get("amount"))
-    if amount > 0:
-        return amount
-    quantity = to_float(position.get("quantity"))
-    entry_price = to_float(position.get("entry_price"))
-    return max(0.0, quantity * entry_price)
-
-
-def board_lot_size(symbol: str) -> int:
-    normalized = normalize_symbol(symbol)
-    code, exchange = normalized.split(".")
-    return 200 if exchange == "SZ" and code.startswith(("300", "301")) else 100
-
-
-def closed_realized_pnl(position: dict[str, Any]) -> float:
-    pnl = to_float(position.get("realized_pnl"))
-    if pnl:
-        return pnl
-    exit_amount = to_float(position.get("exit_amount"))
-    entry_amount = position_entry_amount(position)
-    return exit_amount - entry_amount if exit_amount > 0 and entry_amount > 0 else 0.0
+def auto_track_positions(position_file, rows, entry_date):
+    return track_positions(position_file, [{**row, "entry_date": entry_date, "entry_price": row.get("buy_price"), "source": "auto_breakout"} for row in rows], INITIAL_CAPITAL)
 
 
 def first_minute_trigger_time(db: MarketDatabase, symbol: str, trade_date: str, entry_price: float) -> str:
@@ -463,16 +369,24 @@ def strategy_exit_alerts(
     if entry_price <= 0 or price <= 0:
         return []
 
-    stop_price = entry_price * (1 + float(DEFAULT_PARAMS["stop_loss"]))
+    base_stop = entry_price * (1 + float(DEFAULT_PARAMS["stop_loss"]))
+    prior_peak = max(entry_price, to_float(position.get("high_watermark")))
+    first_snapshot_today = position.get("risk_quote_date") != today
+    position["risk_quote_date"] = today
+    prior_stop, _, open_reason = dynamic_stop_price(Position(symbol, str(position.get("entry_date")), "", entry_price, 0, 0), DEFAULT_PARAMS, prior_peak)
+    position["high_watermark"] = max(prior_peak, high, price)
+    stop_price, stop_reason, _ = dynamic_stop_price(Position(symbol, str(position.get("entry_date")), "", entry_price, 0, 0), DEFAULT_PARAMS, position["high_watermark"])
     hold_days = int(position.get("hold_days") or DEFAULT_PARAMS.get("hold_days", 5))
     entry_date = str(position.get("entry_date") or today)
     held_days = position_held_trading_days(db, symbol, entry_date, today, calendar_cache)
     is_entry_day = entry_date == today
 
-    if not is_entry_day and open_ > 0 and open_ <= stop_price:
-        return [("stop_open", f"开盘破止损：开盘 {num(open_)} <= 止损价 {num(stop_price)}")]
-    if not is_entry_day and low > 0 and low <= stop_price:
-        return [("stop", f"已触发止损：最低 {num(low)} <= 止损价 {num(stop_price)}")]
+    if not is_entry_day and first_snapshot_today and open_ > 0 and open_ <= prior_stop:
+        return [(open_reason, f"开盘触发退出：{num(open_)} <= {num(prior_stop)}")]
+    if not is_entry_day and low > 0 and low <= base_stop:
+        return [("stop", f"已触发止损：最低 {num(low)} <= {num(base_stop)}")]
+    if not is_entry_day and price <= stop_price:
+        return [(stop_reason, f"已触发保护退出：现价 {num(price)} <= {num(stop_price)}")]
     if not is_entry_day and price <= stop_price * (1 + buffer_ratio):
         return [("stop_near", f"接近止损：现价 {num(price)}，止损价 {num(stop_price)}")]
 
@@ -497,6 +411,7 @@ def strategy_exit_alerts(
             and not position.get(flag)
             and partial_trigger > 0
             and partial_ratio > 0
+            and not is_time_at_or_after(quote_time, "14:55")
             and high > 0
             and high >= partial_price
         ):
@@ -537,12 +452,13 @@ def close_position_for_strategy_exit(
         partial_trigger = float(DEFAULT_PARAMS.get(f"partial_take_profit{suffix}_trigger") or 0.0)
         partial_ratio = max(0.0, min(0.95, float(DEFAULT_PARAMS.get(f"partial_take_profit{suffix}_ratio") or 0.0)))
         exit_price = entry_price * (1 + partial_trigger)
-    elif alert_type == "stop_open":
+    elif alert_type.endswith("_open"):
         exit_price = to_float(quote.get("open"))
     elif alert_type == "stop":
         exit_price = entry_price * (1 + float(DEFAULT_PARAMS["stop_loss"]))
     else:
         exit_price = to_float(quote.get("price"))
+    exit_price *= 0.999
     if not symbol or entry_price <= 0 or exit_price <= 0 or entry_amount <= 0:
         return False
 
@@ -560,7 +476,7 @@ def close_position_for_strategy_exit(
             return False
         basis_ratio = sell_quantity / quantity if quantity > 0 else 0.0
         cost_basis = entry_amount * basis_ratio
-        exit_amount = sell_quantity * exit_price
+        exit_amount = sell_quantity * exit_price * (1 - 0.0003 - 0.001)
         realized_pnl = exit_amount - cost_basis
         closed_item = {
             **position,
@@ -583,6 +499,7 @@ def close_position_for_strategy_exit(
         return True
 
     exit_amount = quantity * exit_price if quantity > 0 else entry_amount * exit_price / entry_price
+    exit_amount *= (1 - 0.0003 - 0.001)
     realized_pnl = exit_amount - entry_amount
     closed_item = {
         **position,
@@ -598,10 +515,14 @@ def close_position_for_strategy_exit(
         "closed_at": now.isoformat(timespec="seconds"),
     }
     payload["positions"] = [item for item in positions if normalize_symbol(str(item.get("symbol") or "")) != symbol]
+    threshold = float(DEFAULT_PARAMS.get("large_loss_cooldown_pct") or 0)
+    if threshold > 0 and realized_pnl / entry_amount <= -threshold:
+        payload["cooldown_from_date"] = now.date().isoformat()
     payload.setdefault("closed_positions", []).append(closed_item)
     return True
 
 
+@position_store.transactional(lambda position_file, *args, **kwargs: position_file)
 def build_position_alert_message(position_file: Path, sent_alerts: set[str], now: datetime, buffer_pct: float) -> str:
     payload = load_position_payload(position_file)
     positions = [
@@ -632,6 +553,7 @@ def build_position_alert_message(position_file: Path, sent_alerts: set[str], now
             continue
 
         alerts = strategy_exit_alerts(symbol, position, quote, today, db, calendar_cache, buffer_ratio)
+        position_payload_changed = True
         for alert_type, message in alerts:
             auto_closed = close_position_for_strategy_exit(payload, position, quote, alert_type, now)
             position_payload_changed = position_payload_changed or auto_closed
@@ -686,24 +608,12 @@ def is_limit_up_intraday(symbol: str, price: float, pre_close: float) -> bool:
     return (price / pre_close - 1) * 100 >= threshold
 
 
-def load_position_payload(position_file: Path) -> dict[str, Any]:
-    if not position_file.exists():
-        return {"positions": []}
-    try:
-        payload = json.loads(position_file.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return {"positions": []}
-    if isinstance(payload, list):
-        return {"positions": payload}
-    if not isinstance(payload, dict):
-        return {"positions": []}
-    payload.setdefault("positions", [])
-    return payload
+def load_position_payload(position_file):
+    return position_store.load(position_file)
 
 
-def save_position_payload(position_file: Path, payload: dict[str, Any]) -> None:
-    position_file.parent.mkdir(parents=True, exist_ok=True)
-    position_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+def save_position_payload(position_file, payload):
+    position_store.save(position_file, payload)
 
 
 def is_time_between(value: dt_time, start: str, end: str) -> bool:

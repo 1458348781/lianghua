@@ -12,7 +12,10 @@ import pandas as pd
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SOURCE_ROOT = Path(r"D:\BaiduNetdiskDownload\1m_price")
+sys.path.insert(0, str(ROOT))
+from quant_platform.config import RESULT_DIR, MINUTE_PARQUET_ROOT
+
+DEFAULT_SOURCE_ROOT = MINUTE_PARQUET_ROOT
 DEFAULT_DB = ROOT / "data" / "database" / "minute_1m_2023_2026.sqlite"
 DEFAULT_YEAR_DB_TEMPLATE = ROOT / "data" / "database" / "minute_1m_{year}.sqlite"
 
